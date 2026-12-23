@@ -19,13 +19,16 @@ Tu controlli **solo il movimento**: le armi attaccano da sole. Sopravvivi 15 min
 
 ### Controlli
 
-| | PC | Touch |
-|---|---|---|
-| Movimento | WASD o frecce | joystick flottante (tocca e trascina dove vuoi) |
-| Schivata | Shift o Spazio | pulsante SCHIVA |
-| Pausa | Esc o P | pulsante ⏸ in alto a destra |
-| Carte level-up | 1-2-3, frecce + Invio, o click | tocca la carta |
-| Rilancia / Bandisci | R / B | pulsanti sotto le carte |
+| | PC | Touch | Gamepad |
+|---|---|---|---|
+| Movimento | WASD o frecce | joystick flottante (tocca e trascina dove vuoi) | levetta sinistra o croce |
+| Schivata | Shift o Spazio | pulsante SCHIVA | A |
+| Pausa | Esc o P | pulsante ⏸ in alto a destra | START |
+| Carte level-up | 1-2-3, frecce + Invio, o click | tocca la carta | levetta + A |
+| Rilancia / Bandisci | R / B | pulsanti sotto le carte | X / Y |
+| Indietro nei menu | Esc | — | B |
+
+Nelle opzioni si regolano volume di musica ed effetti, schivata, numeri del danno, scossa dello schermo e **movimento fluido** (vedi le note tecniche).
 
 ## Contenuti
 
@@ -49,7 +52,9 @@ Il gioco è una PWA: aprendo il link su telefono o tablet si può aggiungere all
 
 - Un unico `index.html` (HTML, CSS e JavaScript vanilla), più `manifest.json`, `sw.js` e le icone per la PWA.
 - Risoluzione virtuale 384×216 scalata con pixel nitidi; font bitmap disegnato via codice.
-- Object pooling e griglia spaziale per gestire centinaia di nemici e proiettili; qualità delle particelle adattiva se gli FPS calano.
+- **Movimento fluido**: gli sprite restano in pixel art, ma personaggi e telecamera si spostano con la precisione dei pixel reali dello schermo, senza scatti. L'opzione si può spegnere per tornare alla resa classica a pixel interi.
+- Passo di simulazione semi-fisso: il gioco va alla stessa velocità a 30, 60, 90 o 120 Hz e non rallenta se gli FPS calano.
+- Object pooling e griglia spaziale per gestire centinaia di nemici e proiettili; qualità adattiva (risoluzione interna e particelle) se gli FPS calano.
 - I progressi (monete, sblocchi, statistiche, opzioni) sono salvati nel browser in `localStorage` con prefisso `rps_`, separati da quelli di Rice Power. "Azzera progressi" è nelle opzioni.
 
 Per giocare in locale basta aprire `index.html` nel browser. Per pubblicarlo basta copiare i file in un hosting statico (qui GitHub Pages).
