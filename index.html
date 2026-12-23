@@ -80,9 +80,11 @@
 <script>
 'use strict';
 // ============================================================================
-//  RICE POWER SURVIVORS - L'assalto al Riso Supremo                 versione 2.0
+//  RICE POWER SURVIVORS - L'assalto al Riso Supremo                 versione 2.1
 //  Gioco completo: 5 stage (Città, Risaia di Montagna, Isola del Vulcano, Città Invasa,
 //  Karaguashi), 5 personaggi, 10 armi, 10 passivi, 6 evoluzioni, sushi alleati, finale.
+//  2.1: grafica allineata a Rice Power 2.0 - stile 16 bit (contorni, luce radente, luci e aloni),
+//       creature e oggetti disegnati dalle funzioni originali, terreni con bordi irregolari.
 //
 //  Un solo file HTML. Niente librerie, niente immagini, niente audio esterno:
 //  grafica su Canvas 2D, audio sintetizzato con Web Audio API.
@@ -92,7 +94,7 @@
 //   2. AUDIO         effetti e musica 16-bit sintetizzati
 //   3. INPUT/TOUCH   tastiera, puntatore, joystick virtuale, gamepad
 //   4. META          salvataggio (prefisso rps_), opzioni, Dispensa
-//   5. SPRITE        sprite pre-renderizzati, icone, personaggi
+//   5. SPRITE        SpriteFX e sprite di Rice Power 2.0, sprite pre-renderizzati, icone, personaggi
 //   6. STATO         pool, griglia spaziale, terreni a tile, ostacoli, pericoli
 //   7. PASSIVI e ARMI
 //   8. NEMICI, SPAWNER, PROIETTILI, PICKUP
@@ -105,7 +107,7 @@
 // ---------------------------------------------------------------------------
 // 1. CONFIG
 // ---------------------------------------------------------------------------
-const VW = 384, VH = 216, VERSION = '2.0';
+const VW = 384, VH = 216, VERSION = '2.1';
 const CFG = {
   stageDuration: 900,            // secondi (15 minuti): configurabile
   maxEnemies: 400, maxProj: 640, maxGems: 420, maxParticles: 420, maxFx: 140, maxNums: 36, maxPickups: 28,
@@ -987,6 +989,1104 @@ const Save = {
 //    una volta sola in piccoli canvas (con contorno scuro per la leggibilità
 //    e una versione bianca per il flash quando si viene colpiti).
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 5a. SPRITE FX - lo stile "16 bit" di Rice Power 2.0, con lo stesso codice del gioco originale.
+//   Uno sprite disegnato dentro il contesto finto FXR viene registrato come lista di rettangoli,
+//   rasterizzato in una piccola griglia e completato con:
+//     - un contorno scuro di 1 pixel (colore scurito del pixel vicino);
+//     - una luce radente: bordi in alto/sinistra più chiari, in basso/destra più scuri.
+//   glow() somma un alone luminoso al colore sottostante (lampioni, lava, proiettili).
+// ---------------------------------------------------------------------------
+function hexRGB(col) {
+  let h = col.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const n = parseInt(h, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function mixHex(a, b, t) {
+  const A = hexRGB(a), B = hexRGB(b);
+  const r = Math.round(A[0] + (B[0] - A[0]) * t), g = Math.round(A[1] + (B[1] - A[1]) * t), bl = Math.round(A[2] + (B[2] - A[2]) * t);
+  return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
+}
+// Per ogni colore usato: tono chiaro (luce calda), tono scuro (ombra fredda), contorno
+const TONE = { ids: new Map(), base: [], light: [], dark: [], outl: [] };
+function toneId(col) {
+  let id = TONE.ids.get(col);
+  if (id !== undefined) return id;
+  id = TONE.base.length; TONE.ids.set(col, id);
+  TONE.base.push(col);
+  TONE.light.push(mixHex(col, '#fff6dc', 0.38));
+  TONE.dark.push(mixHex(col, '#1e1736', 0.36));
+  TONE.outl.push(mixHex(col, '#100c1a', 0.84));
+  return id;
+}
+const tLight = col => TONE.light[toneId(col)];
+const tDark = col => TONE.dark[toneId(col)];
+
+const FXMAX = 4096;
+const FXS = {
+  on: true,
+  outlCol: null, // colore di contorno forzato (per la goccia di soia)
+  n: 0, rx: new Int16Array(FXMAX), ry: new Int16Array(FXMAX), rw: new Int16Array(FXMAX), rh: new Int16Array(FXMAX), rc: new Uint16Array(FXMAX),
+  hash: 0, minX: 0, minY: 0, maxX: 0, maxY: 0,
+  raw: [], rawN: 0, pts: new Float32Array(1024), ptm: new Uint8Array(512), ptN: 0,
+  grid: new Uint16Array(220 * 220), out: new Int16Array(30010), tmp: { h: 0, n: -1, cnt: 0, buf: null },
+  runA: new Int16Array(960), runB: new Int16Array(960),
+
+  begin() {
+    this.n = 0; this.rawN = 0; this.ptN = 0; this.hash = 0x2f0b3d1;
+    this.minX = 30000; this.minY = 30000; this.maxX = -30000; this.maxY = -30000;
+    FXR.reset();
+    return FXR;
+  },
+  // operazione "grezza" (trasparenze, percorsi, immagini): riprodotta così com'è, sotto o sopra lo sprite
+  rawOp(k) {
+    const o = this.raw[this.rawN] || (this.raw[this.rawN] = { k: 0, over: false, fs: '', ga: 1, gco: '', a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, x: 0, y: 0, w: 0, h: 0, p0: 0, pn: 0, img: null, s: [0, 0, 0, 0, 0, 0, 0, 0], sn: 0 });
+    this.rawN++;
+    o.k = k; o.over = this.n > 0; o.fs = FXR.fillStyle; o.ga = FXR.globalAlpha; o.gco = FXR.globalCompositeOperation;
+    const m = FXR.rot;
+    if (m) { o.a = m[0]; o.b = m[1]; o.c = m[2]; o.d = m[3]; o.e = m[4]; o.f = m[5]; }
+    else { o.a = FXR.a; o.b = 0; o.c = 0; o.d = FXR.d; o.e = FXR.e; o.f = FXR.f; }
+    return o;
+  },
+  // Chiude la registrazione e disegna lo sprite su c, spostato di (ox, oy).
+  // cache: oggetto {h,n,cnt,buf} dell'entità (o null): se lo sprite è identico si riusa.
+  end(c, ox, oy, cache) {
+    if (this.rawN) this.replayRaw(c, ox, oy, false);
+    if (this.n) {
+      let L = cache || this.tmp;
+      if (!(cache && cache.h === this.hash && cache.n === this.n && cache.buf)) L = this.build(L);
+      if (L) this.emit(c, L, ox, oy); else this.replayPlain(c, ox, oy);
+    } else if (cache) { cache.n = -1; cache.cnt = 0; }
+    if (this.rawN) this.replayRaw(c, ox, oy, true);
+  },
+  build(L) {
+    const x0 = this.minX - 1, y0 = this.minY - 1, gw = this.maxX - this.minX + 2, gh = this.maxY - this.minY + 2;
+    if (gw > 220 || gh > 220 || gw < 3 || gh < 3) return null;
+    const g = this.grid, N = gw * gh, rx = this.rx, ry = this.ry, rw = this.rw, rh = this.rh, rc = this.rc;
+    g.fill(0, 0, N);
+    // rasterizza: l'ultimo rettangolo disegnato vince, come sul canvas
+    for (let i = 0; i < this.n; i++) {
+      const v = (rc[i] + 1) << 2, w = rw[i];
+      let p = (ry[i] - y0) * gw + (rx[i] - x0);
+      for (let k = rh[i]; k > 0; k--, p += gw) g.fill(v, p, p + w);
+    }
+    // luce radente sui bordi della sagoma; i pixel isolati (scintille) restano puri
+    for (let y = 1; y < gh - 1; y++) {
+      let p = y * gw + 1;
+      for (let x = 1; x < gw - 1; x++, p++) {
+        const v = g[p]; if (!v) continue;
+        const t = g[p - gw] ? 0 : 1, l = g[p - 1] ? 0 : 1, b = g[p + gw] ? 0 : 1, r = g[p + 1] ? 0 : 1, s = t + l - b - r;
+        if (s > 0) g[p] = v | 1; else if (s < 0) g[p] = v | 2;
+        else if (t && l && b && r && !g[p - gw - 1] && !g[p - gw + 1] && !g[p + gw - 1] && !g[p + gw + 1]) g[p] = v | 0x8000;
+      }
+    }
+    // contorno: ogni pixel vuoto che tocca la sagoma prende il colore scurito del vicino
+    for (let y = 0; y < gh; y++) {
+      let p = y * gw;
+      for (let x = 0; x < gw; x++, p++) {
+        if (g[p]) continue;
+        let nb = 0, q;
+        if (y < gh - 1) { q = g[p + gw]; if (q && q < 0x8000 && (q & 3) !== 3) nb = q; }
+        if (!nb && x < gw - 1) { q = g[p + 1]; if (q && q < 0x8000 && (q & 3) !== 3) nb = q; }
+        if (!nb && y > 0) { q = g[p - gw]; if (q && q < 0x8000 && (q & 3) !== 3) nb = q; }
+        if (!nb && x > 0) { q = g[p - 1]; if (q && q < 0x8000 && (q & 3) !== 3) nb = q; }
+        if (nb) g[p] = (nb & 0x7ffc) | 3;
+      }
+    }
+    // righe -> rettangoli, unendo in verticale le strisce identiche
+    const out = this.out; let cnt = 0, A = this.runA, B = this.runB, an = 0;
+    for (let y = 0; y < gh && cnt < 5990; y++) {
+      let p = y * gw, x = 0, bn = 0, ai = 0;
+      while (x < gw) {
+        const v = g[p] & 0x7fff; if (!v) { x++; p++; continue; }
+        let x2 = x + 1; p++;
+        while (x2 < gw && (g[p] & 0x7fff) === v) { x2++; p++; }
+        while (ai < an && A[ai * 3] < x) ai++;
+        let k;
+        if (ai < an && A[ai * 3] === x && A[ai * 3 + 1] === x2 - x && out[A[ai * 3 + 2] * 5 + 4] === v) { k = A[ai * 3 + 2]; out[k * 5 + 3]++; }
+        else { if (cnt >= 5990) break; k = cnt++; const q = k * 5; out[q] = x + x0; out[q + 1] = y + y0; out[q + 2] = x2 - x; out[q + 3] = 1; out[q + 4] = v; }
+        if (bn < 320) { B[bn * 3] = x; B[bn * 3 + 1] = x2 - x; B[bn * 3 + 2] = k; bn++; }
+        x = x2;
+      }
+      const t = A; A = B; B = t; an = bn;
+    }
+    L.h = this.hash; L.n = this.n; L.cnt = cnt;
+    if (L === this.tmp) L.buf = out;
+    else { if (!L.buf || L.buf.length < cnt * 5) L.buf = new Int16Array(Math.max(200, cnt * 5 + 60)); L.buf.set(out.subarray(0, cnt * 5)); }
+    return L;
+  },
+  emit(c, L, ox, oy) {
+    const b = L.buf, base = TONE.base, light = TONE.light, dark = TONE.dark, outl = TONE.outl;
+    let last = -1;
+    for (let i = 0, q = 0; i < L.cnt; i++, q += 5) {
+      const v = b[q + 4];
+      if (v !== last) { const id = (v >> 2) - 1, k = v & 3; c.fillStyle = k === 0 ? base[id] : k === 1 ? light[id] : k === 2 ? dark[id] : (this.outlCol || outl[id]); last = v; }
+      c.fillRect(b[q] + ox, b[q + 1] + oy, b[q + 2], b[q + 3]);
+    }
+  },
+  // sagoma in tinta unita (scie della schivata)
+  emitFlat(c, L, ox, oy, col, alpha) {
+    const b = L.buf; c.fillStyle = col; c.globalAlpha = alpha;
+    for (let i = 0, q = 0; i < L.cnt; i++, q += 5) c.fillRect(b[q] + ox, b[q + 1] + oy, b[q + 2], b[q + 3]);
+    c.globalAlpha = 1;
+  },
+  // sprite troppo grande per la griglia: disegnato senza effetti
+  replayPlain(c, ox, oy) {
+    for (let i = 0; i < this.n; i++) { c.fillStyle = TONE.base[this.rc[i]]; c.fillRect(this.rx[i] + ox, this.ry[i] + oy, this.rw[i], this.rh[i]); }
+  },
+  replayRaw(c, ox, oy, over) {
+    for (let i = 0; i < this.rawN; i++) {
+      const o = this.raw[i]; if (o.over !== over) continue;
+      c.globalAlpha = o.ga; c.fillStyle = o.fs;
+      const gco = o.gco !== 'source-over'; if (gco) c.globalCompositeOperation = o.gco;
+      const plain = o.b === 0 && o.c === 0;
+      if (o.k === 1 && plain) c.fillRect(o.a * o.x + o.e + ox, o.d * o.y + o.f + oy, o.a * o.w, o.d * o.h);
+      else if (o.k === 2) {
+        c.beginPath();
+        for (let j = o.p0; j < o.p0 + o.pn; j++) { if (this.ptm[j]) c.moveTo(this.pts[j * 2] + ox, this.pts[j * 2 + 1] + oy); else c.lineTo(this.pts[j * 2] + ox, this.pts[j * 2 + 1] + oy); }
+        c.closePath(); c.fill();
+      } else if (o.k === 3 && plain && o.a === 1 && o.d === 1 && o.sn === 8) c.drawImage(o.img, o.s[0], o.s[1], o.s[2], o.s[3], o.s[4] + o.e + ox, o.s[5] + o.f + oy, o.s[6], o.s[7]);
+      else {
+        c.save(); c.translate(ox, oy); c.transform(o.a, o.b, o.c, o.d, o.e, o.f);
+        if (o.k === 1) c.fillRect(o.x, o.y, o.w, o.h);
+        else if (o.sn === 8) c.drawImage(o.img, o.s[0], o.s[1], o.s[2], o.s[3], o.s[4], o.s[5], o.s[6], o.s[7]);
+        else if (o.sn === 4) c.drawImage(o.img, o.s[0], o.s[1], o.s[2], o.s[3]);
+        else c.drawImage(o.img, o.s[0], o.s[1]);
+        c.restore();
+      }
+      if (gco) c.globalCompositeOperation = 'source-over';
+    }
+    c.globalAlpha = 1;
+  },
+};
+// Il contesto finto: stessa interfaccia del canvas 2D per la parte usata dagli sprite
+const FXR = {
+  fillStyle: '#000000', globalAlpha: 1, globalCompositeOperation: 'source-over', imageSmoothingEnabled: false,
+  a: 1, d: 1, e: 0, f: 0, rot: null, stack: [], sp: 0, p0: 0,
+  reset() { this.fillStyle = '#000000'; this.globalAlpha = 1; this.globalCompositeOperation = 'source-over'; this.a = 1; this.d = 1; this.e = 0; this.f = 0; this.rot = null; this.sp = 0; this.p0 = 0; },
+  save() {
+    const s = this.stack[this.sp] || (this.stack[this.sp] = {});
+    s.a = this.a; s.d = this.d; s.e = this.e; s.f = this.f; s.rot = this.rot; s.fs = this.fillStyle; s.ga = this.globalAlpha; s.gco = this.globalCompositeOperation; this.sp++;
+  },
+  restore() {
+    if (this.sp <= 0) return;
+    const s = this.stack[--this.sp];
+    this.a = s.a; this.d = s.d; this.e = s.e; this.f = s.f; this.rot = s.rot; this.fillStyle = s.fs; this.globalAlpha = s.ga; this.globalCompositeOperation = s.gco;
+  },
+  translate(x, y) {
+    const m = this.rot;
+    if (m) this.rot = [m[0], m[1], m[2], m[3], m[4] + m[0] * x + m[2] * y, m[5] + m[1] * x + m[3] * y];
+    else { this.e += this.a * x; this.f += this.d * y; }
+  },
+  scale(x, y) {
+    const m = this.rot;
+    if (m) this.rot = [m[0] * x, m[1] * x, m[2] * y, m[3] * y, m[4], m[5]];
+    else { this.a *= x; this.d *= y; }
+  },
+  rotate(ang) { // da qui le forme non sono più allineate agli assi: diventano operazioni grezze
+    const m = this.rot || [this.a, 0, 0, this.d, this.e, this.f], co = Math.cos(ang), si = Math.sin(ang);
+    this.rot = [m[0] * co + m[2] * si, m[1] * co + m[3] * si, m[2] * co - m[0] * si, m[3] * co - m[1] * si, m[4], m[5]];
+  },
+  fillRect(x, y, w, h) {
+    const fs = this.fillStyle;
+    if (!this.rot && this.globalAlpha >= 0.999 && typeof fs === 'string' && fs.charCodeAt(0) === 35 && (fs.length === 7 || fs.length === 4) && this.globalCompositeOperation === 'source-over') {
+      let x0 = Math.round(this.a * x + this.e), x1 = Math.round(this.a * (x + w) + this.e), y0 = Math.round(this.d * y + this.f), y1 = Math.round(this.d * (y + h) + this.f);
+      if (x1 < x0) { const t = x0; x0 = x1; x1 = t; }
+      if (y1 < y0) { const t = y0; y0 = y1; y1 = t; }
+      const i = FXS.n;
+      if (x1 === x0 || y1 === y0 || i >= FXMAX) return;
+      const cid = toneId(fs);
+      FXS.rx[i] = x0; FXS.ry[i] = y0; FXS.rw[i] = x1 - x0; FXS.rh[i] = y1 - y0; FXS.rc[i] = cid; FXS.n = i + 1;
+      if (x0 < FXS.minX) FXS.minX = x0; if (y0 < FXS.minY) FXS.minY = y0; if (x1 > FXS.maxX) FXS.maxX = x1; if (y1 > FXS.maxY) FXS.maxY = y1;
+      FXS.hash = Math.imul(FXS.hash ^ ((x0 * 7919) ^ (y0 * 104729) ^ ((x1 - x0) << 16) ^ ((y1 - y0) << 24) ^ (cid * 40503)), 16777619);
+      return;
+    }
+    const o = FXS.rawOp(1); o.x = x; o.y = y; o.w = w; o.h = h;
+  },
+  pt(x, y, mv) {
+    const i = FXS.ptN; if (i >= 512) return;
+    const m = this.rot;
+    if (m) { FXS.pts[i * 2] = m[0] * x + m[2] * y + m[4]; FXS.pts[i * 2 + 1] = m[1] * x + m[3] * y + m[5]; }
+    else { FXS.pts[i * 2] = this.a * x + this.e; FXS.pts[i * 2 + 1] = this.d * y + this.f; }
+    FXS.ptm[i] = mv; FXS.ptN = i + 1;
+  },
+  beginPath() { this.p0 = FXS.ptN; },
+  moveTo(x, y) { this.pt(x, y, 1); },
+  lineTo(x, y) { this.pt(x, y, 0); },
+  closePath() {},
+  rect(x, y, w, h) { this.pt(x, y, 1); this.pt(x + w, y, 0); this.pt(x + w, y + h, 0); this.pt(x, y + h, 0); },
+  clip() {},
+  fill() { const o = FXS.rawOp(2); o.p0 = this.p0; o.pn = FXS.ptN - this.p0; o.a = 1; o.b = 0; o.c = 0; o.d = 1; o.e = 0; o.f = 0; },
+  drawImage(img) { const o = FXS.rawOp(3); o.img = img; o.sn = arguments.length - 1; for (let i = 1; i < arguments.length && i < 9; i++) o.s[i - 1] = arguments[i]; },
+};
+// Per le funzioni di disegno chiamate fuori dal ciclo di gioco (schermate, HUD, mappe):
+// registrano se stesse e si ridisegnano con contorno e ombreggiatura.
+function fxSelf(c, fn, a, b, d, e, f) { const R = FXS.begin(); fn(R, a, b, d, e, f); FXS.end(c, 0, 0, null); }
+function fxCache(o) { return o._fx || (o._fx = { h: 0, n: -1, cnt: 0, buf: null }); }
+
+// Aloni luminosi sommati al colore sottostante (le "trasparenze" dei 16-bit): sprite precalcolati
+const GLOWS = {};
+function glow(c, x, y, r, col, a) {
+  if (!FXS.on) return;
+  const key = col + '|' + r;
+  let g = GLOWS[key];
+  if (!g) {
+    g = document.createElement('canvas'); g.width = g.height = r * 2 + 1;
+    const gc = g.getContext('2d');
+    for (let i = 0; i < 5; i++) { gc.globalAlpha = 0.15; blob(gc, r, r, r * (1 - i / 5), r * (1 - i / 5), col); }
+    GLOWS[key] = g;
+  }
+  c.globalCompositeOperation = 'lighter'; c.globalAlpha = a === undefined ? 1 : a;
+  c.drawImage(g, Math.round(x) - r, Math.round(y) - r);
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+}
+// --- STILE 16 BIT sugli sprite già dipinti su un canvas ------------------------------------------
+// Stesse regole dello SpriteFX qui sopra, applicate ai pixel: contorno scuro di 1 pixel (il colore
+// del pixel vicino, scurito) e luce radente (bordi in alto e a sinistra più chiari, in basso e a
+// destra più scuri). L'immagine cresce di 1 pixel per lato. outl >= 0 forza il colore del contorno.
+const T16 = new Map();
+function tone16(rgb) {
+  let t = T16.get(rgb);
+  if (!t) {
+    const r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255, mx = (a, z, k) => Math.round(a + (z - a) * k);
+    t = [(mx(r, 255, 0.38) << 16) | (mx(g, 246, 0.38) << 8) | mx(b, 220, 0.38),      // luce calda
+         (mx(r, 30, 0.36) << 16) | (mx(g, 23, 0.36) << 8) | mx(b, 54, 0.36),         // ombra fredda
+         (mx(r, 16, 0.84) << 16) | (mx(g, 12, 0.84) << 8) | mx(b, 26, 0.84)];        // contorno
+    T16.set(rgb, t);
+  }
+  return t;
+}
+function fx16(src, outl) {
+  const w = src.width, h = src.height, W = w + 2, H = h + 2;
+  const sd = src.getContext('2d').getImageData(0, 0, w, h).data;
+  const col = new Int32Array(W * H), kind = new Uint8Array(W * H);   // kind: 0 vuoto, 1 pieno, 2 chiaro, 3 scuro, 4 isolato, 5 contorno, 6 velato
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const oc = out.getContext('2d'), img = oc.createImageData(W, H), d = img.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, a = sd[i + 3], p = (y + 1) * W + x + 1;
+    if (a >= 250) { col[p] = (sd[i] << 16) | (sd[i + 1] << 8) | sd[i + 2]; kind[p] = 1; }
+    else if (a > 0) { kind[p] = 6; const q = p * 4; d[q] = sd[i]; d[q + 1] = sd[i + 1]; d[q + 2] = sd[i + 2]; d[q + 3] = a; }
+  }
+  const full = p => { const k = kind[p]; return k >= 1 && k <= 4; };
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const p = y * W + x; if (kind[p] !== 1) continue;
+    const t = full(p - W) ? 0 : 1, l = full(p - 1) ? 0 : 1, b = full(p + W) ? 0 : 1, r = full(p + 1) ? 0 : 1, s = t + l - b - r;
+    if (s > 0) kind[p] = 2; else if (s < 0) kind[p] = 3;
+    else if (t && l && b && r && !full(p - W - 1) && !full(p - W + 1) && !full(p + W - 1) && !full(p + W + 1)) kind[p] = 4;   // scintille: restano pure
+  }
+  const edge = q => { const k = kind[q]; return k >= 1 && k <= 3; };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x; if (full(p)) continue;
+    let nb = -1;
+    if (y < H - 1 && edge(p + W)) nb = p + W;
+    else if (x < W - 1 && edge(p + 1)) nb = p + 1;
+    else if (y > 0 && edge(p - W)) nb = p - W;
+    else if (x > 0 && edge(p - 1)) nb = p - 1;
+    if (nb >= 0) { kind[p] = 5; col[p] = col[nb]; }
+  }
+  for (let p = 0; p < W * H; p++) {
+    const k = kind[p]; if (k === 0 || k === 6) continue;
+    const v = k === 1 || k === 4 ? col[p] : k === 5 && outl >= 0 ? outl : tone16(col[p])[k === 2 ? 0 : k === 3 ? 1 : 2], q = p * 4;
+    d[q] = (v >> 16) & 255; d[q + 1] = (v >> 8) & 255; d[q + 2] = v & 255; d[q + 3] = 255;
+  }
+  oc.putImageData(img, 0, 0);
+  return out;
+}
+function outlineOf(src, col) { return fx16(src, col === '#ffffff' ? 0xffffff : -1); }
+// Velo di colore dello stage (sera in città, notte aliena, calore sul vulcano): lo stesso che Rice
+// Power stende sulle sue mappe. Si applica al terreno e agli oggetti che ci stanno sopra.
+const TINT16 = [['#1c1650', 0.12], null, ['#5a1400', 0.06], ['#0c1444', 0.16], null];
+function tint16(cv, tn) {
+  if (!tn) return cv;
+  const c = cv.getContext('2d');
+  c.globalCompositeOperation = 'source-atop'; c.globalAlpha = tn[1]; c.fillStyle = tn[0]; c.fillRect(0, 0, cv.width, cv.height);
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+  return cv;
+}
+// I personaggi disegnati a rettangoli (Giri e compagni) passano dallo SpriteFX: registrati attorno
+// all'origine e "timbrati" alla posizione fine, come in Rice Power. o.fxc = cache della posa.
+function heroFx(c, fn, x, y, a, b, d) {
+  const ga = c.globalAlpha, Q = FXS.begin();
+  fn(Q, 0, 0, a, b, d);
+  const o = d || a;
+  FXS.end(c, x, y, (o && o.fxc) || null);
+  c.globalAlpha = ga;
+}
+// ---------------------------------------------------------------------------
+// 5b. SPRITE DI RICE POWER 2.0 - le funzioni di disegno del gioco originale, così come sono:
+//     persone, animali, alieni, boss e gli oggetti dei mondi (alberi, auto, lampioni, tavoli...).
+// ---------------------------------------------------------------------------
+const SHIRTS = ['#4a6fa5', '#c0392b', '#27ae60', '#e67e22', '#8e44ad'];
+const HAIRS = ['#222222', '#6b4a2a', '#c9a24a', '#8a3a1a', '#555555'];
+function drawHuman(c, x, y, e, opt) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawHuman, x, y, e, opt); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (e.state === 'windup') x += Math.round(rnd(-1, 1));
+  const walk = e.moving ? Math.sin(e.anim * 12) : 0;
+  const legA = Math.max(0, Math.round(walk * 2)), legB = Math.max(0, Math.round(-walk * 2));
+  shadowBlob(c, x, y, 6, 2);
+  fillR(c, x - 4, y - 5 + legA, 3, 5 - legA, F(opt.pants)); fillR(c, x + 1, y - 5 + legB, 3, 5 - legB, F(opt.pants));
+  const bw = opt.chubby ? 12 : 10, bx = x - bw / 2;
+  fillR(c, bx, y - 11, bw, 7, F(opt.shirt));
+  if (opt.vest) { fillR(c, bx, y - 11, bw, 7, F('#222222')); fillR(c, x - 2, y - 11, 4, 6, F('#f4f4f4')); fillR(c, x - 1, y - 10, 2, 1, F('#d62828')); }
+  if (opt.bib) { fillR(c, x - 3, y - 11, 6, 5, F('#f8f8f8')); fillR(c, x - 1, y - 8, 2, 1, F('#d62828')); }
+  const reach = (e.state === 'chase' || e.state === 'charge') ? -3 : 0;
+  fillR(c, bx - 2, y - 10 + reach, 2, 5, F(opt.skin)); fillR(c, bx + bw, y - 10 + reach, 2, 5, F(opt.skin));
+  fillR(c, x - 3, y - 17, 6, 6, F(opt.skin));
+  fillR(c, x - 3, y - 17, 6, 2, F(opt.hair));
+  if (opt.hat) { fillR(c, x - 6, y - 18, 12, 1, F('#e9d8a6')); fillR(c, x - 4, y - 20, 8, 2, F('#e9d8a6')); fillR(c, x - 4, y - 19, 8, 1, F('#c9b47a')); }
+  if (opt.toque) { fillR(c, x - 3, y - 19, 6, 2, F('#ffffff')); fillR(c, x - 4, y - 24, 8, 5, F('#ffffff')); fillR(c, x - 3, y - 25, 6, 1, F('#ffffff')); fillR(c, x - 2, y - 22, 1, 2, F('#dcdce6')); }
+  if (opt.apron) { fillR(c, x - 3, y - 10, 6, 6, F('#dddddd')); fillR(c, x - 1, y - 9, 2, 1, F('#8a8a9a')); }
+  if (opt.bandana) { fillR(c, x - 3, y - 17, 6, 2, F('#4a6fa5')); fillR(c, x + 3, y - 16, 2, 1, F('#4a6fa5')); }
+  fillR(c, x - 2 + e.facing, y - 15, 1, 1, F('#111111')); fillR(c, x + 1 + e.facing, y - 15, 1, 1, F('#111111'));
+  const open = 1 + Math.round(Math.abs(Math.sin(e.anim * 6)) * 1.5);
+  fillR(c, x - 2, y - 13, 4, open, F('#8b1a1a')); fillR(c, x - 2, y - 13, 4, 1, F('#ffffff'));
+  if (e.state === 'charge') { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(x - e.dirx * (8 + i * 5) - 3), Math.round(y - 12 + i * 4), 6, 1); }
+}
+function drawTray(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawTray, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const tx = x + 9 * e.facing, ty = y - 15;
+  blob(c, tx, ty, 5, 2, F('#9a9aa8')); fillR(c, tx - 2, ty - 2, 5, 1, F('#ffffff')); fillR(c, tx - 1, ty - 3, 3, 1, F('#f08a4b'));
+  fillR(c, tx - (e.facing > 0 ? 3 : -2), ty + 1, 1, 4, F('#f1c27d'));
+}
+function drawChopsticksHand(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawChopsticksHand, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const hx = x + 8 * e.facing, raise = e.throwT > 0 ? -4 : 0;
+  fillR(c, hx, y - 14 + raise, 1, 6, F('#c99a5f')); fillR(c, hx + 2, y - 14 + raise, 1, 6, F('#c99a5f'));
+}
+function drawCat(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawCat, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const fur = e.seed > 0.5 ? '#9a9aa6' : '#e08a3a', dark = e.seed > 0.5 ? '#6e6e7a' : '#b86a2a';
+  shadowBlob(c, x, y, 6, 2);
+  const stretch = e.state === 'pounce' ? 3 : 0, crouch = e.state === 'crouch' ? 1 : 0;
+  fillR(c, x - 5 - stretch, y - 5 + crouch, 10 + stretch * 2, 4 - crouch, F(fur));
+  const hx = e.facing >= 0 ? x + 3 : x - 8;
+  fillR(c, hx, y - 9 + crouch, 5, 5 - crouch, F(fur));
+  fillR(c, hx, y - 11 + crouch, 1, 2, F(fur)); fillR(c, hx + 4, y - 11 + crouch, 1, 2, F(fur));
+  fillR(c, hx + 1, y - 7, 1, 1, F('#5ef05e')); fillR(c, hx + 3, y - 7, 1, 1, F('#5ef05e'));
+  const w = Math.round(Math.sin(e.anim * 14));
+  fillR(c, x - 4, y - 2, 2, 2, F(dark)); fillR(c, x + 2, y - 2 + (e.moving ? w : 0), 2, 2, F(dark));
+  const tx = e.facing >= 0 ? x - 7 : x + 6;
+  fillR(c, tx, y - 8 + Math.round(Math.sin(e.anim * 5)), 1, 4, F(dark));
+  fillR(c, x - 2, y - 5 + crouch, 1, 2, F(dark)); fillR(c, x + 1, y - 5 + crouch, 1, 2, F(dark));
+}
+function drawPigeon(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawPigeon, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const by = y - Math.round(e.alt) - 3, right = e.dirx >= 0;
+  const flap = Math.sin(e.anim * 18) > 0;
+  fillR(c, x - 4, by - 3, 8, 4, F('#8a8a96'));
+  fillR(c, x + (right ? 3 : -6), by - 5, 3, 3, F('#6c6c78'));
+  fillR(c, x + (right ? 6 : -7), by - 4, 1, 1, F('#ff9933'));
+  fillR(c, x + (right ? 4 : -5), by - 5, 1, 1, F('#111111'));
+  fillR(c, x - 1, by - 4, 3, 1, F('#4a9a5a'));
+  if (flap) { fillR(c, x - 7, by - 5, 4, 2, F('#a0a0ac')); fillR(c, x + 3, by - 5, 4, 2, F('#a0a0ac')); }
+  else { fillR(c, x - 7, by - 1, 4, 2, F('#a0a0ac')); fillR(c, x + 3, by - 1, 4, 2, F('#a0a0ac')); }
+}
+// Cervo: corpo orizzontale, corna, muso verso dove guarda. In carica abbassa la testa.
+function drawDeer(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawDeer, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const fur = '#8b5a2b', light = '#b07a45', dark = '#5a3a1e', ant = '#d9b382';
+  const r = e.facing >= 0, run = e.state === 'charge', walk = e.moving ? Math.sin(e.anim * (run ? 24 : 12)) : 0;
+  if (e.state === 'windup') x += Math.round(rnd(-1, 1));
+  shadowBlob(c, x, y, 7, 2);
+  const la = Math.round(walk * 2), lb = -la;
+  fillR(c, x - 5, y - 4 + Math.max(0, la), 2, 4 - Math.max(0, la), F(dark)); fillR(c, x - 2, y - 4 + Math.max(0, lb), 2, 4 - Math.max(0, lb), F(dark));
+  fillR(c, x + 1, y - 4 + Math.max(0, lb), 2, 4 - Math.max(0, lb), F(dark)); fillR(c, x + 4, y - 4 + Math.max(0, la), 2, 4 - Math.max(0, la), F(dark));
+  const st = run ? 2 : 0;
+  fillR(c, x - 6 - st, y - 9, 12 + st * 2, 5, F(fur)); fillR(c, x - 5, y - 10, 10, 1, F(fur));
+  fillR(c, x - 5, y - 5, 10, 1, F(light));
+  fillR(c, x - 3, y - 9, 1, 1, F(ant)); fillR(c, x + 1, y - 8, 1, 1, F(ant)); fillR(c, x - 1, y - 7, 1, 1, F(ant)); fillR(c, x + 3, y - 9, 1, 1, F(ant));
+  fillR(c, r ? x - 7 - st : x + 6 + st, y - 9, 1, 2, F('#f6f2e6')); // coda bianca
+  const low = (e.state === 'windup' || run) ? 3 : 0, hx = r ? x + 5 + st : x - 8 - st;
+  fillR(c, r ? x + 4 + st : x - 6 - st, y - 12 + low, 2, 4 - low + 1, F(fur)); // collo
+  fillR(c, hx, y - 15 + low, 4, 4, F(fur)); fillR(c, r ? hx + 3 : hx - 1, y - 13 + low, 2, 2, F(light)); // testa e muso
+  fillR(c, r ? hx + 2 : hx + 1, y - 14 + low, 1, 1, F('#111111'));
+  // corna
+  const ax = r ? hx + 1 : hx + 2;
+  fillR(c, ax, y - 18 + low, 1, 3, F(ant)); fillR(c, ax - 1, y - 18 + low, 1, 1, F(ant)); fillR(c, ax + 1, y - 19 + low, 1, 1, F(ant)); fillR(c, ax - 2, y - 19 + low, 1, 1, F(ant)); fillR(c, ax + 2, y - 20 + low, 1, 1, F(ant));
+  if (run) { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(x - e.dirx * (10 + i * 5) - 3), Math.round(y - 9 + i * 3), 6, 1); }
+}
+// Lupo: basso e allungato, occhi gialli, denti quando balza
+function drawWolf(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawWolf, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const fur = '#6e6e7a', dark = '#50505c', light = '#9a9aa6';
+  const r = e.facing >= 0, lunge = e.state === 'lunge', crouch = e.state === 'crouch' ? 1 : 0;
+  shadowBlob(c, x, y, 6, 2);
+  const run = e.moving ? Math.round(Math.sin(e.anim * 20) * 2) : 0, st = lunge ? 3 : 0;
+  fillR(c, x - 4, y - 3 + Math.max(0, run), 2, 3 - Math.max(0, run), F(dark)); fillR(c, x + 2, y - 3 + Math.max(0, -run), 2, 3 - Math.max(0, -run), F(dark));
+  fillR(c, x - 5 - st, y - 7 + crouch, 10 + st * 2, 4 - crouch, F(fur));
+  fillR(c, x - 4 - st, y - 8 + crouch, 8 + st * 2, 1, F(dark));
+  fillR(c, x - 3, y - 4, 6, 1, F(light));
+  const hx = r ? x + 4 + st : x - 9 - st;
+  fillR(c, hx, y - 10 + crouch, 5, 4, F(fur)); fillR(c, r ? hx + 4 : hx - 1, y - 8 + crouch, 2, 2, F(light));
+  fillR(c, hx + (r ? 0 : 1), y - 12 + crouch, 1, 2, F(fur)); fillR(c, hx + (r ? 3 : 4), y - 12 + crouch, 1, 2, F(fur));
+  fillR(c, hx + (r ? 3 : 1), y - 9 + crouch, 1, 1, F('#ffd84a'));
+  if (lunge || crouch) fillR(c, r ? hx + 4 : hx - 1, y - 6 + crouch, 2, 1, F('#ffffff'));
+  const tx = r ? x - 8 - st : x + 6 + st;
+  fillR(c, tx, y - 9 + Math.round(Math.sin(e.anim * 6)), 2, 3, F(dark));
+}
+// Orso (e Grande Orso in scala 2): pesante, zampata, salto, stordimento
+function drawBear(c, x, y, e, big) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawBear, x, y, e, big); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const fur = big ? '#4a2e14' : '#5a3a1e', light = big ? '#8b5a2b' : '#8b6d3a', dark = big ? '#2e1c0c' : '#3a2410';
+  const r = e.facing >= 0, s = big ? 2 : 1, alt = Math.round(e.alt || 0);
+  shadowBlob(c, x, y, (7 - Math.min(4, alt / 8)) * s, 2 * s);
+  c.save(); c.translate(x, y - alt); c.scale(s, s);
+  if (e.state === 'windup' || e.state === 'roar') c.translate(Math.round(rnd(-1, 1)), 0);
+  const walk = e.moving ? Math.round(Math.sin(e.anim * 9) * 1.5) : 0;
+  fillR(c, -6, -3 + Math.max(0, walk), 3, 3 - Math.max(0, walk), F(dark)); fillR(c, 3, -3 + Math.max(0, -walk), 3, 3 - Math.max(0, -walk), F(dark));
+  fillR(c, -7, -10, 14, 8, F(fur)); fillR(c, -6, -11, 12, 1, F(fur));
+  fillR(c, -3, -6, 6, 3, F(light));
+  if (big) { fillR(c, -2, -10, 1, 1, F('#ffd84a')); fillR(c, 2, -9, 1, 1, F('#ffd84a')); fillR(c, 0, -8, 1, 1, F('#ffd84a')); fillR(c, -5, -8, 1, 1, F('#ffd84a')); }
+  const hx = r ? 3 : -9;
+  if (big) { fillR(c, hx - 1, -17, 8, 8, F(fur)); fillR(c, hx - 1, -19, 3, 2, F(fur)); fillR(c, hx + 5, -19, 3, 2, F(fur)); }
+  fillR(c, hx, -16, 6, 6, F(fur)); fillR(c, hx, -18, 2, 2, F(fur)); fillR(c, hx + 4, -18, 2, 2, F(fur));
+  fillR(c, r ? hx + 3 : hx, -13, 3, 2, F(light)); fillR(c, r ? hx + 5 : hx, -14, 1, 1, F('#111111'));
+  const eyeCol = (big && e.phase === 3) ? '#ff4040' : '#111111';
+  if (e.state === 'sleep') fillR(c, r ? hx + 2 : hx + 2, -14, 2, 1, F('#111111'));
+  else if (e.state === 'stun' || e.dying) { fillR(c, hx + 2, -15, 1, 1, F(eyeCol)); fillR(c, hx + 3, -14, 1, 1, F(eyeCol)); fillR(c, hx + 2, -14, 1, 1, F(eyeCol)); fillR(c, hx + 3, -15, 1, 1, F(eyeCol)); }
+  else fillR(c, r ? hx + 2 : hx + 2, -15, 2, 2, F(eyeCol));
+  if (big) { fillR(c, hx + (r ? 0 : 4), -12, 1, 3, F('#c9a24a')); } // cicatrice
+  // zampa alzata o che colpisce
+  if (e.state === 'windup' && e.attack !== 'slam') {
+    fillR(c, r ? hx + 5 : hx - 3, -18, 3, 5, F(fur)); fillR(c, r ? hx + 5 : hx - 3, -19, 3, 1, F('#f6f2e6'));
+  } else if (e.state === 'swipe') {
+    fillR(c, r ? hx + 6 : hx - 4, -12, 3, 4, F(fur));
+    c.fillStyle = 'rgba(255,255,255,0.75)'; for (let i = 0; i < 3; i++) c.fillRect(r ? hx + 9 + i : hx - 7 - i, -14 + i * 3, 5, 1);
+  } else if (e.state === 'windup' || e.state === 'slam') {
+    fillR(c, -8, -11, 2, 4, F(fur)); fillR(c, 6, -11, 2, 4, F(fur)); // zampe aperte in volo
+  }
+  if (e.state === 'charge') { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(-e.dirx * (10 + i * 5) - 3), -12 + i * 4, 6, 1); }
+  c.restore();
+  if (e.state === 'sleep' && Math.sin(e.anim * 2) > 0) drawText(c, 'Z', x + 14 + Math.round(Math.sin(e.anim * 3) * 2), y - 50 + Math.round(Math.sin(e.anim * 2) * 3), '#dddddd', 1, 'center');
+}
+// Calamaro di Fuoco: mantello arancione, occhioni, tentacoli che ondeggiano, fiammella in testa
+function drawSquid(c, x, y, e, big) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawSquid, x, y, e, big); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const s = big ? 2 : 1, body = big ? '#d9442b' : '#f06a2b', dark = big ? '#9a2a1a' : '#c0392b', light = big ? '#f06a2b' : '#ffb347';
+  if (!big) shadowBlob(c, x, y, 6, 2);
+  c.save(); c.translate(x, y); c.scale(s, s);
+  const puff = (e.state === 'windup' || e.recoilT > 0) ? 1 : 0, bob = Math.round(Math.sin(e.anim * 3) * 1);
+  // tentacoli
+  for (let i = 0; i < (big ? 6 : 4); i++) {
+    const tx = -5 + i * (big ? 2 : 3.3), w = Math.sin(e.anim * 5 + i * 1.3);
+    fillR(c, Math.round(tx), -3, 2, 2, F(dark)); fillR(c, Math.round(tx + w), -1, 2, 2, F(dark)); fillR(c, Math.round(tx + w * 2), 1, 1, 1, F(dark));
+    if (big) fillR(c, Math.round(tx + w * 2) - 1, 2, 2, 1, F('#ffb0a0'));
+  }
+  // mantello
+  fillR(c, -6 - puff, -11 + bob, 12 + puff * 2, 8, F(body)); fillR(c, -5 - puff, -13 + bob, 10 + puff * 2, 2, F(body)); fillR(c, -3, -14 + bob, 6, 1, F(body));
+  fillR(c, -4, -6 + bob, 8, 2, F(light));
+  if (big) { fillR(c, -6, -9 + bob, 1, 3, F(dark)); fillR(c, 5, -9 + bob, 1, 3, F(dark)); fillR(c, -2, -12 + bob, 1, 1, F(light)); fillR(c, 2, -11 + bob, 1, 1, F(light)); }
+  // occhi
+  const ex = e.facing >= 0 ? 1 : -1, red = big && e.phase === 3;
+  fillR(c, -4 + ex, -10 + bob, 3, 3, F('#ffffff')); fillR(c, 1 + ex, -10 + bob, 3, 3, F('#ffffff'));
+  fillR(c, -3 + ex, -9 + bob, 1, 1, F(red ? '#ff2020' : '#111111')); fillR(c, 2 + ex, -9 + bob, 1, 1, F(red ? '#ff2020' : '#111111'));
+  if (big) { fillR(c, -5 + ex, -12 + bob, 3, 1, F('#2e1c0c')); fillR(c, 2 + ex, -12 + bob, 3, 1, F('#2e1c0c')); } // sopracciglia arrabbiate
+  // fiamma sulla testa
+  const fl = Math.floor(e.anim * 14) % 2;
+  fillR(c, -1, -17 + bob - fl, 2, 3 + fl, F('#ff7a1a')); fillR(c, 0, -18 + bob - fl, 1, 2, F('#ffd84a'));
+  if (big) { fillR(c, -4, -16 + bob + fl, 2, 3, F('#ff7a1a')); fillR(c, 3, -16 + bob - fl, 2, 3, F('#ff7a1a')); fillR(c, -1, -20 + bob - fl, 1, 2, F('#fff8d0')); }
+  c.restore();
+}
+// Serpente Velenoso: testa e segmenti che seguono un'onda
+function drawSnake(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawSnake, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const dx = e.dirx || e.facing || 1, dy = e.diry || 0, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
+  shadowBlob(c, x, y, 6, 2);
+  for (let i = 4; i >= 1; i--) { // coda -> testa
+    const w = Math.sin(e.wig - i * 1.1) * 3, sx = Math.round(x - ux * i * 3 - uy * w), sy = Math.round(y - 3 - uy * i * 3 + ux * w);
+    const sz = i === 4 ? 2 : 3;
+    fillR(c, sx - 1, sy - 1, sz, sz, F(i % 2 ? '#5aa02c' : '#3f8f33'));
+    if (i % 2 === 0) fillR(c, sx, sy - 1, 1, 1, F('#9b59b6'));
+  }
+  const hx = Math.round(x + ux * 2), hy = Math.round(y - 4 + uy * 2);
+  fillR(c, hx - 2, hy - 2, 5, 4, F('#5aa02c')); fillR(c, hx - 1, hy - 2, 3, 1, F('#7fc44a'));
+  fillR(c, hx + (ux >= 0 ? 1 : -2), hy - 1, 1, 1, F('#ffd84a')); fillR(c, hx + (ux >= 0 ? -1 : 0), hy - 1, 1, 1, F('#ffd84a'));
+  if (Math.floor(e.anim * 4) % 3 === 0) { fillR(c, hx + Math.round(ux * 3), hy + Math.round(uy * 3), Math.abs(ux) > 0.5 ? 3 : 1, Math.abs(ux) > 0.5 ? 1 : 3, F('#e8303f')); }
+}
+// Pollo Mitragliere: pollo bianco con cresta, mitraglietta e rinculo esagerato
+function drawChicken(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawChicken, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const r = e.facing >= 0, rec = e.recoilT > 0 ? 2 : 0, firing = e.state === 'fire';
+  shadowBlob(c, x, y, 5, 2);
+  const bx = x - (r ? rec : -rec), bob = firing ? (Math.floor(e.anim * 30) % 2) : 0;
+  const walk = e.moving && !firing ? Math.round(Math.sin(e.anim * 14)) : 0;
+  fillR(c, bx - 2, y - 2, 1, 2 + Math.max(0, walk), F('#ffb347')); fillR(c, bx + 1, y - 2, 1, 2 + Math.max(0, -walk), F('#ffb347'));
+  fillR(c, bx - 4, y - 8 + bob, 8, 6, F('#ffffff')); fillR(c, bx - 3, y - 9 + bob, 6, 1, F('#ffffff'));
+  fillR(c, r ? bx - 6 : bx + 4, y - 9 + bob, 2, 3, F('#e8e8f0')); fillR(c, r ? bx - 7 : bx + 5, y - 10 + bob, 1, 2, F('#d0d0dc')); // coda
+  const hx = r ? bx + 2 : bx - 5;
+  fillR(c, hx, y - 13 + bob, 4, 4, F('#ffffff'));
+  fillR(c, hx + 1, y - 15 + bob, 2, 2, F('#e8303f')); fillR(c, hx + (r ? 3 : 0), y - 14 + bob, 1, 1, F('#e8303f'));
+  fillR(c, r ? hx + 4 : hx - 1, y - 11 + bob, 1, 1, F('#ffb347')); fillR(c, r ? hx + 2 : hx + 1, y - 12 + bob, 1, 1, F('#111111'));
+  fillR(c, r ? hx + 3 : hx, y - 9 + bob, 1, 1, F('#e8303f')); // bargiglio
+  // mitraglietta
+  const gx = r ? bx + 1 : bx - 7;
+  fillR(c, gx, y - 6 + bob, 6, 2, F('#2a2a30')); fillR(c, r ? gx + 6 : gx - 1, y - 6 + bob, 1, 1, F('#4a4a58')); fillR(c, gx + 2, y - 4 + bob, 2, 2, F('#5a3a1e'));
+  if (e.recoilT > 0.05) { const mx = r ? gx + 7 : gx - 3; fillR(c, mx, y - 7 + bob, 3, 3, '#fff8d0'); fillR(c, mx + 1, y - 6 + bob, 1, 1, '#ffd84a'); }
+  if (e.state === 'aim' && e.fireCd < 0.4 && Math.floor(e.anim * 8) % 2 === 0) drawText(c, '!', x, y - 24, '#ffe066', 1, 'center');
+}
+// --- Alieni ---
+const ALIEN = { skin: '#5fd35f', dark: '#2e8b2e', suit: '#6a2c8a', suitL: '#9b59b6', eye: '#111111', laser: '#ff4fd8' };
+function drawAlienBody(c, x, y, e, o) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawAlienBody, x, y, e, o); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const w = o.w || 6, hh = o.headH || 6, bodyH = o.bodyH || 6, walk = e.moving ? Math.sin(e.anim * 13) : 0;
+  shadowBlob(c, x, y, Math.round(w * 0.9), 2);
+  const la = Math.max(0, Math.round(walk * 2)), lb = Math.max(0, Math.round(-walk * 2));
+  fillR(c, x - Math.round(w / 2) + 1, y - 3 + la, 2, 3 - la, F(o.suit ? ALIEN.suit : ALIEN.dark)); fillR(c, x + Math.round(w / 2) - 3, y - 3 + lb, 2, 3 - lb, F(o.suit ? ALIEN.suit : ALIEN.dark));
+  fillR(c, x - Math.round(w / 2), y - 3 - bodyH, w, bodyH, F(o.suit ? ALIEN.suit : ALIEN.skin));
+  if (o.suit) { fillR(c, x - 1, y - 3 - bodyH + 1, 2, bodyH - 2, F(ALIEN.suitL)); }
+  if (o.armor) { fillR(c, x - Math.round(w / 2) - 1, y - 3 - bodyH, w + 2, 2, F('#9b9bad')); fillR(c, x - Math.round(w / 2) - 2, y - 2 - bodyH, 2, 4, F('#9b9bad')); fillR(c, x + Math.round(w / 2), y - 2 - bodyH, 2, 4, F('#9b9bad')); }
+  const hy = y - 3 - bodyH - hh, hw = o.headW || w + 2;
+  fillR(c, x - Math.round(hw / 2), hy, hw, hh, F(ALIEN.skin)); fillR(c, x - Math.round(hw / 2) + 1, hy - 1, hw - 2, 1, F(ALIEN.skin));
+  const ex = e.facing >= 0 ? 1 : -1;
+  fillR(c, x - 3 + ex, hy + 1, 2, 3, F(ALIEN.eye)); fillR(c, x + 1 + ex, hy + 1, 2, 3, F(ALIEN.eye));
+  fillR(c, x - 3 + ex, hy + 1, 1, 1, F('#ffffff')); fillR(c, x + 1 + ex, hy + 1, 1, 1, F('#ffffff'));
+  if (o.antenna) { fillR(c, x, hy - 3, 1, 3, F(ALIEN.dark)); fillR(c, x - 1, hy - 4, 2, 1, F(o.antennaCol || '#ff4fd8')); }
+  if (o.mouth) fillR(c, x - 1 + ex, hy + hh - 2, 3, 1, F('#2e1c0c'));
+}
+function drawScout(c, x, y, e) { drawAlienBody(c, x, y, e, { w: 6, bodyH: 4, headH: 6, headW: 8, antenna: true }); }
+function drawLaserAlien(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawLaserAlien, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  drawAlienBody(c, x, y, e, { w: 7, bodyH: 7, headH: 6, headW: 9, suit: true, antenna: true, antennaCol: '#3fbf3f' });
+  const gx = x + (e.facing >= 0 ? 4 : -9), gy = y - 9;
+  fillR(c, gx, gy, 5, 2, F('#3a3a48')); fillR(c, gx + (e.facing >= 0 ? 4 : 0), gy - 1, 1, 1, F('#9b9bad'));
+  if (e.state === 'charge') { const g = Math.floor(e.anim * 20) % 2; fillR(c, gx + (e.facing >= 0 ? 5 : -2), gy - g, 2, 2 + g, F(ALIEN.laser)); fillR(c, gx + (e.facing >= 0 ? 6 : -1), gy, 1, 1, '#ffffff'); drawText(c, '!', x, y - 28, '#ff4fd8', 1, 'center'); }
+  else if (e.throwT > 0) fillR(c, gx + (e.facing >= 0 ? 5 : -2), gy - 1, 2, 3, '#ffd0f4');
+}
+function drawHeavyAlien(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawHeavyAlien, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (e.state === 'windup') x += Math.round(rnd(-1, 1));
+  drawAlienBody(c, x, y, e, { w: 11, bodyH: 9, headH: 6, headW: 9, suit: true, armor: true, mouth: true });
+  if (e.state === 'windup') { fillR(c, x - 9, y - 18, 3, 6, F('#9b9bad')); fillR(c, x + 6, y - 18, 3, 6, F('#9b9bad')); }
+  else { fillR(c, x - 9, y - 11, 3, 6, F('#9b9bad')); fillR(c, x + 6, y - 11, 3, 6, F('#9b9bad')); }
+}
+function drawHunter(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawHunter, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const stretch = e.state === 'pounce' ? 3 : 0, crouch = e.state === 'crouch' ? 2 : 0;
+  shadowBlob(c, x, y, 6, 2);
+  const walk = e.moving ? Math.sin(e.anim * 11) : 0, la = Math.max(0, Math.round(walk * 2)), lb = Math.max(0, Math.round(-walk * 2));
+  fillR(c, x - 3, y - 4 + la, 2, 4 - la, F('#1a4a1a')); fillR(c, x + 1, y - 4 + lb, 2, 4 - lb, F('#1a4a1a'));
+  fillR(c, x - 4, y - 12 + crouch, 8, 8 - crouch, F('#2e8b2e')); fillR(c, x - 2, y - 11 + crouch, 4, 5, F('#1a4a1a'));
+  fillR(c, x - 3, y - 19 + crouch, 6, 7, F('#2e8b2e')); fillR(c, x - 2, y - 20 + crouch, 4, 1, F('#2e8b2e'));
+  const ex = e.facing >= 0 ? 1 : -1;
+  fillR(c, x - 3 + ex, y - 17 + crouch, 2, 2, F('#ff4040')); fillR(c, x + 1 + ex, y - 17 + crouch, 2, 2, F('#ff4040'));
+  const open = Math.floor(e.anim * 6) % 2; fillR(c, x - 2 + ex, y - 14 + crouch, 4, 1 + open, F('#111111')); if (open) { fillR(c, x - 2 + ex, y - 13 + crouch, 1, 1, F('#ffffff')); fillR(c, x + 1 + ex, y - 13 + crouch, 1, 1, F('#ffffff')); }
+  // il retino acchiappa-sushi
+  const nx = x + (e.facing >= 0 ? 6 + stretch : -7 - stretch);
+  fillR(c, nx, y - 22 + crouch, 1, 16, F('#8b5a2b'));
+  fillR(c, nx - 3, y - 27 + crouch, 7, 6, F('#dddddd')); fillR(c, nx - 2, y - 26 + crouch, 5, 4, F('#2a2a30')); fillR(c, nx - 1, y - 25 + crouch, 1, 1, F('#dddddd')); fillR(c, nx + 1, y - 24 + crouch, 1, 1, F('#dddddd'));
+  if (e.hunting && Math.floor(e.anim * 4) % 4 === 0) drawText(c, '!', x, y - 32, '#ff4040', 1, 'center');
+}
+function drawDrone(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawDrone, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const by = y - Math.round(e.alt) - 3, spin = Math.floor(e.anim * 24) % 2;
+  fillR(c, x - 7 + spin, by - 7, 14 - spin * 2, 1, F('#c0c0d0')); // eliche
+  fillR(c, x - 1, by - 6, 2, 2, F('#5a5a6a'));
+  blob(c, x, by - 1, 6, 3, F('#9b9bad')); blob(c, x, by - 2, 4, 2, F('#b8b8c8'));
+  fillR(c, x - 1 + (e.dirx >= 0 ? 1 : -1), by - 2, 2, 2, F(Math.floor(e.anim * 8) % 2 ? '#ff4040' : '#ff8080'));
+  fillR(c, x - 4, by + 1, 1, 2, F('#5a5a6a')); fillR(c, x + 3, by + 1, 1, 2, F('#5a5a6a'));
+  if (e.throwT > 0) fillR(c, x - 1, by + 3, 2, 2, '#ffd0f4');
+}
+function drawGenerator(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawGenerator, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  shadowBlob(c, x, y, 8, 2);
+  fillR(c, x - 7, y - 10, 14, 10, F('#5a5a6a')); fillR(c, x - 7, y - 10, 14, 1, F('#8a8a9a')); fillR(c, x - 6, y - 1, 12, 1, F('#3a3a48'));
+  const pulse = Math.floor(e.anim * 6) % 2;
+  fillR(c, x - 3, y - 20, 6, 10, F('#9ef29e')); fillR(c, x - 2, y - 19, 4, 8, F(pulse ? '#3fbf3f' : '#5fd35f')); fillR(c, x - 1, y - 17 + pulse * 2, 2, 2, F('#ffffff'));
+  fillR(c, x - 4, y - 21, 8, 1, F('#8a8a9a')); fillR(c, x - 4, y - 10, 8, 1, F('#8a8a9a'));
+  fillR(c, x + 5, y - 16, 1, 6, F('#8a8a9a')); fillR(c, x + 4, y - 17, 3, 1, F(ALIEN.laser));
+  fillR(c, x - 5, y - 7, 2, 2, F(e.hp < e.maxHp / 2 ? '#ff4040' : '#3fbf3f')); fillR(c, x - 5, y - 4, 2, 2, F('#3fbf3f'));
+  if (e.hp < e.maxHp / 2 && Math.random() < 0.3) fillR(c, x + rnd(-6, 6) | 0, y - 12 + (rnd(-6, 6) | 0), 1, 1, '#ffd84a');
+}
+// L'Imperatore: disco volante con cupola, dentro un alieno grasso con la corona
+function drawGnamzor(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawGnamzor, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const by = y - Math.round(e.alt), wob = e.state === 'windup' ? Math.round(rnd(-1, 1)) : 0;
+  c.save(); c.translate(x + wob, by);
+  if (e.tractor) { c.globalAlpha = 0.22 + 0.08 * Math.sin(e.anim * 20); c.fillStyle = '#9ef29e'; c.beginPath(); c.moveTo(-8, 4); c.lineTo(8, 4); c.lineTo(20, Math.round(e.alt) + 2); c.lineTo(-20, Math.round(e.alt) + 2); c.closePath(); c.fill(); c.globalAlpha = 1; }
+  if (e.state === 'windup' && e.attack === 'beam') { c.globalAlpha = 0.5; blob(c, 0, 6, 5, 3, '#ff4fd8'); c.globalAlpha = 1; }
+  fillR(c, -5, 5, 10, 2, F('#5a5a6a'));
+  blob(c, 0, 1, 22, 6, F('#8a8a9a')); blob(c, 0, -1, 21, 5, F('#b0b0c0')); blob(c, 0, -3, 17, 3, F('#c8c8d8'));
+  c.fillStyle = F('#5a5a6a'); c.fillRect(-21, 2, 42, 1);
+  for (let i = -3; i <= 3; i++) { const on = (i + Math.floor(e.anim * 6)) % 2 === 0; fillR(c, i * 6 - 1, 3, 2, 2, F(on ? '#ff4fd8' : '#3fbf3f')); }
+  blob(c, 0, -9, 10, 8, F('#6fd0e8')); blob(c, -3, -12, 4, 3, F('#c0f0ff'));
+  // l'imperatore
+  fillR(c, -5, -10, 10, 7, F(ALIEN.suit)); fillR(c, -6, -8, 12, 4, F(ALIEN.suit)); fillR(c, -2, -9, 4, 5, F('#ffd84a'));
+  fillR(c, -4, -16, 8, 6, F(ALIEN.skin)); fillR(c, -5, -14, 10, 3, F(ALIEN.skin));
+  const ex = e.facing >= 0 ? 1 : -1, red = e.phase === 3;
+  fillR(c, -3 + ex, -15, 2, 2, F(red ? '#ff2020' : '#111111')); fillR(c, 1 + ex, -15, 2, 2, F(red ? '#ff2020' : '#111111'));
+  const open = e.state === 'windup' || e.state === 'tractor' ? 3 : 1 + Math.floor(e.anim * 3) % 2;
+  fillR(c, -3 + ex, -12, 6, open, F('#8b1a1a')); fillR(c, -3 + ex, -12, 6, 1, F('#ffffff')); if (open > 2) fillR(c, -2 + ex, -10, 4, 1, F('#ffffff'));
+  fillR(c, -3, -19, 6, 3, F('#ffd84a')); fillR(c, -3, -20, 1, 1, F('#ffd84a')); fillR(c, 0, -21, 1, 2, F('#ffd84a')); fillR(c, 2, -20, 1, 1, F('#ffd84a')); fillR(c, 0, -18, 1, 1, F('#ff4fd8'));
+  c.restore();
+  if (e.state === 'sleep' && Math.sin(e.anim * 2) > 0) drawText(c, 'Z', x + 18, by - 26 + Math.round(Math.sin(e.anim * 2) * 3), '#dddddd', 1, 'center');
+}
+// --- Il ristorante ---
+function drawKnifeHand(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawKnifeHand, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const hx = x + 8 * e.facing, raise = (e.state === 'charge' || e.throwT > 0) ? -5 : 0;
+  fillR(c, hx, y - 13 + raise, 1, 3, F('#5a3a1e')); fillR(c, hx - (e.facing > 0 ? 0 : 1), y - 19 + raise, 2, 6, F('#c0c0d0')); fillR(c, hx + (e.facing > 0 ? 1 : -1), y - 19 + raise, 1, 5, F('#ffffff'));
+  if (e.state === 'charge') drawText(c, '!', x, y - 30, '#ffe066', 1, 'center');
+}
+function drawMop(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawMop, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const hx = x + 8 * e.facing, sw = e.moving ? Math.round(Math.sin(e.anim * 12) * 2) : 0;
+  fillR(c, hx, y - 20, 1, 18, F('#8b5a2b')); fillR(c, hx - 2 + sw, y - 3, 5, 3, F('#dddddd')); fillR(c, hx - 2 + sw, y - 1, 1, 2, F('#bbbbbb')); fillR(c, hx + 2 + sw, y - 1, 1, 2, F('#bbbbbb'));
+}
+function drawRat(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawRat, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const r = e.facing >= 0, stretch = e.state === 'pounce' ? 2 : 0, crouch = e.state === 'crouch' ? 1 : 0;
+  shadowBlob(c, x, y, 5, 1);
+  fillR(c, x - 4 - stretch, y - 4 + crouch, 8 + stretch * 2, 3 - crouch, F('#8a8a96'));
+  const hx = r ? x + 3 : x - 7;
+  fillR(c, hx, y - 6 + crouch, 4, 4 - crouch, F('#8a8a96')); fillR(c, hx + (r ? 1 : 2), y - 7 + crouch, 1, 1, F('#f2b8c6')); fillR(c, hx + (r ? 3 : 0), y - 5, 1, 1, F('#f2b8c6'));
+  fillR(c, hx + (r ? 2 : 1), y - 5 + crouch, 1, 1, F('#111111'));
+  const tx = r ? x - 8 - stretch : x + 5 + stretch; fillR(c, tx, y - 4 + Math.round(Math.sin(e.anim * 8)), 4, 1, F('#f2b8c6'));
+  fillR(c, x - 3, y - 1, 1, 1, F('#f2b8c6')); fillR(c, x + 2, y - 1, 1, 1, F('#f2b8c6'));
+}
+function drawFrozenFish(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawFrozenFish, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const r = e.facing >= 0, slide = e.state === 'charge';
+  shadowBlob(c, x, y, 7, 2);
+  if (e.state === 'windup') x += Math.round(rnd(-1, 1));
+  blob(c, x, y - 4, 6, 3, F('#6fa8c8')); blob(c, x, y - 5, 5, 2, F('#9ad4ea'));
+  const tx = r ? x - 7 : x + 6; fillR(c, tx, y - 7, 2, 6, F('#4e86a8')); fillR(c, r ? x - 8 : x + 8, y - 8, 1, 1, F('#4e86a8')); fillR(c, r ? x - 8 : x + 8, y - 1, 1, 1, F('#4e86a8'));
+  fillR(c, r ? x + 3 : x - 4, y - 6, 1, 1, F('#111111')); fillR(c, r ? x + 4 : x - 5, y - 6, 1, 1, F('#ffffff'));
+  fillR(c, x - 2, y - 7, 1, 1, F('#ffffff')); fillR(c, x + 1, y - 2, 2, 1, F('#d8f2fc')); fillR(c, x - 1, y - 8, 1, 1, F('#ffffff'));
+  if (slide) { c.fillStyle = 'rgba(216,242,252,0.7)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(x - e.dirx * (8 + i * 5) - 3), Math.round(y - 4 + i * 2), 6, 1); }
+}
+// Lo Chef (in scala 2): giacca bianca, toque, baffi, mannaia e bacchette giganti
+function drawChef(c, x, y, e) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawChef, x, y, e); return; }
+  const F = col => (e.flash > 0 ? '#ffffff' : col);
+  const r = e.facing >= 0, gold = e.phase === 3;
+  shadowBlob(c, x, y, 12, 3);
+  if (gold) { c.globalAlpha = 0.18 + 0.08 * Math.sin(e.anim * 7); blob(c, x, y - 22, 20, 24, '#ffd84a'); c.globalAlpha = 1; }
+  c.save(); c.translate(x, y); c.scale(2, 2);
+  if (e.state === 'windup') c.translate(Math.round(rnd(-1, 1)), 0);
+  const walk = e.moving ? Math.sin(e.anim * 11) : 0, la = Math.max(0, Math.round(walk * 2)), lb = Math.max(0, Math.round(-walk * 2));
+  fillR(c, -4, -4 + la, 3, 4 - la, F('#222222')); fillR(c, 1, -4 + lb, 3, 4 - lb, F('#222222'));
+  fillR(c, -6, -13, 12, 9, F('#ffffff')); fillR(c, -7, -12, 14, 6, F('#ffffff'));
+  fillR(c, -1, -12, 1, 1, F('#222222')); fillR(c, -1, -10, 1, 1, F('#222222')); fillR(c, -1, -8, 1, 1, F('#222222')); fillR(c, 1, -12, 1, 1, F('#222222')); fillR(c, 1, -10, 1, 1, F('#222222')); fillR(c, 1, -8, 1, 1, F('#222222'));
+  fillR(c, -7, -13, 14, 1, F(gold ? '#ffd84a' : '#c0392b')); // colletto
+  fillR(c, -4, -19, 8, 6, F('#f1c27d')); fillR(c, -3, -20, 6, 1, F('#f1c27d'));
+  const ex = r ? 1 : -1;
+  fillR(c, -3 + ex, -18, 2, 1, F('#222222')); fillR(c, 1 + ex, -18, 2, 1, F('#222222')); // sopracciglia
+  fillR(c, -3 + ex, -17, 2, 1, F(gold ? '#ff4040' : '#111111')); fillR(c, 1 + ex, -17, 2, 1, F(gold ? '#ff4040' : '#111111'));
+  fillR(c, -4 + ex, -15, 8, 2, F('#222222')); fillR(c, -5 + ex, -14, 2, 1, F('#222222')); fillR(c, 3 + ex, -14, 2, 1, F('#222222')); // baffi
+  if (e.state === 'windup' || e.state === 'roar') fillR(c, -1 + ex, -13, 3, 1, F('#8b1a1a'));
+  fillR(c, -5, -27, 10, 7, F('#ffffff')); fillR(c, -4, -28, 8, 1, F('#ffffff')); fillR(c, -4, -21, 8, 2, F('#ffffff')); fillR(c, -3, -25, 1, 2, F('#dcdce6')); fillR(c, 2, -24, 1, 3, F('#dcdce6')); // toque
+  if (gold) { fillR(c, -1, -24, 2, 2, F('#ffd84a')); fillR(c, 0, -25, 1, 1, F('#fff8d0')); } // il frammento sul cappello
+  // mannaia
+  const kx = r ? 7 : -9, raise = (e.state === 'windup' && e.attack === 'knives') ? -6 : 0;
+  fillR(c, kx, -14 + raise, 1, 3, F('#5a3a1e')); fillR(c, kx - (r ? 0 : 2), -20 + raise, 3, 6, F('#c0c0d0')); fillR(c, kx + (r ? 2 : -3), -20 + raise, 1, 5, F('#ffffff'));
+  // bacchette giganti
+  const bx = r ? -9 : 7, fwd = e.state === 'charge' ? (r ? 14 : -14) : 0;
+  fillR(c, bx + fwd, -22 + (fwd ? 8 : 0), 1, 14, F('#c99a5f')); fillR(c, bx + 2 + fwd, -22 + (fwd ? 8 : 0), 1, 14, F('#c99a5f'));
+  if (e.state === 'charge') { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(-e.dirx * (8 + i * 4) - 3), -16 + i * 4, 6, 1); }
+  c.restore();
+  if (e.state === 'sleep') { const chop = Math.floor(e.anim * 4) % 2; fillR(c, x + 16, y - 8 - chop * 6, 3, 8, '#c0c0d0'); if (chop) spawnParticles(x + 18, y - 2, { count: 1, colors: ['#f6f2e6', '#f08a4b'], speed: 20, life: 0.3, size: 1 }); }
+}
+const CAR_COLORS = ['#c0392b', '#2980b9', '#f1c40f', '#ecf0f1', '#27ae60', '#e67e22'];
+function drawTree(c, px, py, tx, ty, gap) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawTree, px, py, tx, ty, gap); return; }
+  shadowBlob(c, px + 8, py + 14, 7, 2);
+  c.fillStyle = gap ? '#8b6a3b' : '#5a3b1e'; c.fillRect(px + 6, py + 8, 4, 7);
+  const v = hash2(tx, ty);
+  blob(c, px + 8, py + 4, 8, 7, '#2a6e2a');
+  blob(c, px + 7, py + 3, 6, 5, v > 0.5 ? '#3a8a3a' : '#3f9440');
+  blob(c, px + 6, py + 1, 3, 2, '#5aae58');
+  c.fillStyle = '#245f24'; c.fillRect(px + 3, py + 9, 10, 1);
+  if (gap) { // albero "finto": chioma più chiara e un varco visibile nel tronco
+    c.fillStyle = '#7fd07a'; c.fillRect(px + 5, py + 2, 2, 1); c.fillRect(px + 9, py + 5, 2, 1);
+    c.fillStyle = '#1a1410'; c.fillRect(px + 7, py + 10, 2, 5);
+  }
+}
+function drawPine(c, px, py, tx, ty) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawPine, px, py, tx, ty); return; }
+  shadowBlob(c, px + 8, py + 14, 6, 2);
+  c.fillStyle = '#4a2e14'; c.fillRect(px + 7, py + 10, 2, 5);
+  const v = hash2(tx, ty) > 0.5;
+  const dark = v ? '#1f4f2a' : '#235a30', mid = v ? '#2e6e3a' : '#337a40', light = '#4a9a55';
+  for (let r = 0; r < 7; r++) { const hw = Math.min(7, 1 + r); c.fillStyle = dark; c.fillRect(px + 8 - hw, py + 4 + r, hw * 2, 1); }
+  for (let r = 0; r < 5; r++) { const hw = Math.min(5, 1 + r); c.fillStyle = mid; c.fillRect(px + 8 - hw, py - 1 + r, hw * 2, 1); }
+  for (let r = 0; r < 4; r++) { const hw = Math.min(3, 1 + r); c.fillStyle = light; c.fillRect(px + 8 - hw, py - 6 + r, hw * 2, 1); }
+  c.fillStyle = '#6ab86a'; c.fillRect(px + 7, py - 7, 2, 1); c.fillRect(px + 5, py + 1, 1, 1); c.fillRect(px + 9, py + 6, 1, 1);
+  if (ty <= 12 && hash2(tx + 3, ty) > 0.55) { c.fillStyle = '#e8e8f0'; c.fillRect(px + 7, py - 6, 2, 1); c.fillRect(px + 5, py - 1, 3, 1); c.fillRect(px + 9, py + 4, 3, 1); }
+}
+function drawBoulder(c, px, py, tx, ty, dark) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawBoulder, px, py, tx, ty, dark); return; }
+  const v = hash2(tx, ty);
+  shadowBlob(c, px + 8, py + 13, 7, 2);
+  blob(c, px + 8, py + 8, 6 + (v > 0.5 ? 1 : 0), 5, dark ? '#2e2630' : '#5e5a66');
+  blob(c, px + 7, py + 7, 5, 4, dark ? '#4e4452' : '#8a8a96');
+  blob(c, px + 6, py + 5, 2, 1, dark ? '#6e6672' : '#b0b0bc');
+  c.fillStyle = dark ? '#1e181e' : '#3f3b48'; c.fillRect(px + 9, py + 8, 1, 2); c.fillRect(px + 5, py + 10, 2, 1);
+  if (!dark && v > 0.6) { c.fillStyle = '#4ea33f'; c.fillRect(px + 3, py + 12, 2, 1); c.fillRect(px + 12, py + 11, 1, 2); }
+  if (dark && v > 0.7) { c.fillStyle = '#ff7a1a'; c.fillRect(px + 4, py + 9, 1, 2); }
+}
+function drawPalm(c, px, py, tx, ty, gap) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawPalm, px, py, tx, ty, gap); return; }
+  shadowBlob(c, px + 8, py + 14, 7, 2);
+  const lean = hash2(tx, ty) > 0.5 ? 1 : -1;
+  c.fillStyle = gap ? '#b08a5a' : '#8b6a3b';
+  c.fillRect(px + 7, py + 9, 2, 6); c.fillRect(px + 7 + lean, py + 4, 2, 5); c.fillRect(px + 7 + lean * 2, py - 1, 2, 5);
+  c.fillStyle = '#6e5230'; c.fillRect(px + 8, py + 11, 1, 1); c.fillRect(px + 8 + lean, py + 6, 1, 1);
+  const cx = px + 8 + lean * 2, cy = py - 2;
+  c.fillStyle = '#2e7d32';
+  c.fillRect(cx - 7, cy + 1, 6, 1); c.fillRect(cx - 8, cy + 2, 3, 1); c.fillRect(cx + 2, cy + 1, 6, 1); c.fillRect(cx + 6, cy + 2, 3, 1);
+  c.fillRect(cx - 5, cy + 3, 2, 2); c.fillRect(cx + 4, cy + 3, 2, 2);
+  c.fillStyle = '#3fa33c';
+  c.fillRect(cx - 6, cy - 1, 5, 1); c.fillRect(cx - 8, cy - 2, 3, 1); c.fillRect(cx + 2, cy - 1, 5, 1); c.fillRect(cx + 6, cy - 2, 3, 1);
+  c.fillRect(cx - 1, cy - 4, 3, 1); c.fillRect(cx, cy - 6, 1, 2); c.fillRect(cx - 2, cy - 3, 5, 1);
+  c.fillStyle = '#5fc45a'; c.fillRect(cx - 3, cy - 2, 2, 1); c.fillRect(cx + 2, cy - 3, 2, 1);
+  c.fillStyle = '#5a3a1e'; c.fillRect(cx - 1, cy, 2, 2); c.fillRect(cx + 1, cy + 1, 2, 2);
+  if (gap) { c.fillStyle = '#1a1410'; c.fillRect(px + 7, py + 11, 2, 4); c.fillStyle = '#9fe08a'; c.fillRect(cx - 4, cy - 1, 2, 1); c.fillRect(cx + 3, cy - 1, 2, 1); }
+}
+function drawPillar(c, px, py, tx, ty) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawPillar, px, py, tx, ty); return; }
+  const broken = hash2(tx * 3, ty * 5) > 0.6, h = broken ? 10 : 18;
+  shadowBlob(c, px + 8, py + 14, 6, 2);
+  c.fillStyle = '#7a7a8c'; c.fillRect(px + 3, py + 12, 10, 4);
+  c.fillStyle = '#9b9bad'; c.fillRect(px + 5, py + 14 - h, 6, h);
+  c.fillStyle = '#b0b0c0'; c.fillRect(px + 5, py + 14 - h, 2, h);
+  c.fillStyle = '#6e6e7e'; c.fillRect(px + 9, py + 14 - h, 2, h); c.fillRect(px + 7, py + 14 - h + 4, 1, 3);
+  if (!broken) { c.fillStyle = '#b0b0c0'; c.fillRect(px + 3, py - 5, 10, 3); c.fillStyle = '#8a8a9a'; c.fillRect(px + 3, py - 2, 10, 1); }
+  else { c.fillStyle = '#9b9bad'; c.fillRect(px + 6, py + 2, 2, 2); c.fillRect(px + 9, py + 3, 2, 1); }
+  c.fillStyle = '#4e9a48'; c.fillRect(px + 5, py + 10, 1, 3); c.fillRect(px + 10, py + 6, 1, 2);
+}
+function drawBush(c, px, py, tx, ty) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawBush, px, py, tx, ty); return; }
+  shadowBlob(c, px + 8, py + 14, 7, 2);
+  blob(c, px + 8, py + 9, 7, 5, '#2e7d32'); blob(c, px + 7, py + 7, 5, 4, '#3fa33c'); blob(c, px + 10, py + 6, 3, 2, '#5fc45a');
+  const v = hash2(tx, ty);
+  if (v > 0.4) { c.fillStyle = '#ff5a7a'; c.fillRect(px + 4, py + 6, 2, 2); c.fillRect(px + 11, py + 9, 2, 2); c.fillStyle = '#ffd84a'; c.fillRect(px + 5, py + 7, 1, 1); c.fillRect(px + 12, py + 10, 1, 1); }
+  c.fillStyle = '#245f24'; c.fillRect(px + 3, py + 13, 10, 1);
+}
+function drawScarecrow(c, px, py) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawScarecrow, px, py); return; }
+  shadowBlob(c, px + 8, py + 15, 4, 1);
+  c.fillStyle = '#8b5a2b'; c.fillRect(px + 7, py + 4, 2, 12); c.fillRect(px + 2, py + 6, 12, 1);
+  c.fillStyle = '#c0392b'; c.fillRect(px + 4, py + 5, 8, 5); c.fillStyle = '#7a1e1e'; c.fillRect(px + 6, py + 7, 1, 1); c.fillRect(px + 9, py + 8, 1, 1);
+  c.fillStyle = '#e9d8a6'; c.fillRect(px + 3, py + 6, 2, 1); c.fillRect(px + 11, py + 6, 2, 1);
+  c.fillStyle = '#f6f2e6'; c.fillRect(px + 5, py + 1, 6, 5);
+  c.fillStyle = '#111111'; c.fillRect(px + 6, py + 3, 1, 1); c.fillRect(px + 9, py + 3, 1, 1); c.fillRect(px + 7, py + 5, 2, 1);
+  c.fillStyle = '#e9d8a6'; c.fillRect(px + 3, py, 10, 1); c.fillRect(px + 5, py - 2, 6, 2);
+}
+function drawStoneLantern(c, px, py) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawStoneLantern, px, py); return; }
+  c.globalAlpha = 0.07; blob(c, px + 8, py + 8, 18, 12, '#ffe6a0'); c.globalAlpha = 1;
+  c.fillStyle = '#9b9bad'; c.fillRect(px + 3, py + 13, 10, 3); c.fillRect(px + 6, py + 9, 4, 4);
+  c.fillStyle = '#7a7a8c'; c.fillRect(px + 4, py + 2, 8, 2); c.fillRect(px + 5, py + 4, 6, 5);
+  c.fillStyle = '#b0b0c0'; c.fillRect(px + 2, py + 3, 12, 1); c.fillRect(px + 7, py, 2, 2);
+  c.fillStyle = '#ffe9a0'; c.fillRect(px + 6, py + 5, 4, 3);
+  c.fillStyle = '#fff8d0'; c.fillRect(px + 7, py + 6, 2, 1);
+}
+function drawCarH(c, px, py, tx, ty, burnt) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawCarH, px, py, tx, ty, burnt); return; }
+  const col = burnt ? '#2a2630' : CAR_COLORS[Math.floor(hash2(tx, ty) * CAR_COLORS.length)];
+  shadowBlob(c, px + 16, py + 14, 15, 2);
+  c.fillStyle = '#111'; c.fillRect(px + 4, py + 1, 5, 3); c.fillRect(px + 22, py + 1, 5, 3); c.fillRect(px + 4, py + 12, 5, 3); c.fillRect(px + 22, py + 12, 5, 3);
+  c.fillStyle = col; c.fillRect(px + 1, py + 3, 30, 10);
+  c.fillStyle = burnt ? '#15151c' : '#9fdcef'; c.fillRect(px + 10, py + 4, 11, 8);
+  c.fillStyle = burnt ? '#3a3640' : '#ffffff'; c.fillRect(px + 11, py + 5, 3, 1);
+  if (burnt) { c.fillStyle = '#5a5060'; c.fillRect(px + 3, py + 5, 5, 2); c.fillRect(px + 24, py + 8, 4, 3); c.fillStyle = '#ff7a1a'; c.fillRect(px + 14, py + 2, 2, 2); c.fillRect(px + 17, py + 1, 1, 2); return; }
+  c.fillStyle = '#fff3a0'; c.fillRect(px + 30, py + 4, 1, 2); c.fillRect(px + 30, py + 10, 1, 2);
+  c.fillStyle = '#ff5050'; c.fillRect(px + 1, py + 4, 1, 2); c.fillRect(px + 1, py + 10, 1, 2);
+}
+function drawCarV(c, px, py, tx, ty, burnt) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawCarV, px, py, tx, ty, burnt); return; }
+  const col = burnt ? '#2a2630' : CAR_COLORS[Math.floor(hash2(tx + 5, ty + 7) * CAR_COLORS.length)];
+  shadowBlob(c, px + 8, py + 30, 8, 2);
+  c.fillStyle = '#111'; c.fillRect(px + 1, py + 4, 3, 5); c.fillRect(px + 12, py + 4, 3, 5); c.fillRect(px + 1, py + 22, 3, 5); c.fillRect(px + 12, py + 22, 3, 5);
+  c.fillStyle = col; c.fillRect(px + 3, py + 1, 10, 30);
+  c.fillStyle = burnt ? '#15151c' : '#9fdcef'; c.fillRect(px + 4, py + 10, 8, 11);
+  c.fillStyle = burnt ? '#3a3640' : '#ffffff'; c.fillRect(px + 5, py + 11, 1, 3);
+  if (burnt) { c.fillStyle = '#5a5060'; c.fillRect(px + 5, py + 3, 3, 5); c.fillRect(px + 8, py + 24, 3, 4); c.fillStyle = '#ff7a1a'; c.fillRect(px + 2, py + 14, 2, 2); return; }
+  c.fillStyle = '#fff3a0'; c.fillRect(px + 4, py + 1, 2, 1); c.fillRect(px + 10, py + 1, 2, 1);
+  c.fillStyle = '#ff5050'; c.fillRect(px + 4, py + 30, 2, 1); c.fillRect(px + 10, py + 30, 2, 1);
+}
+function drawBench(c, px, py) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawBench, px, py); return; }
+  c.fillStyle = '#3c3c44'; c.fillRect(px + 2, py + 10, 2, 5); c.fillRect(px + 12, py + 10, 2, 5);
+  c.fillStyle = '#9b6a3b'; c.fillRect(px + 1, py + 3, 14, 2); c.fillRect(px + 1, py + 6, 14, 5);
+  c.fillStyle = '#7a4f28'; c.fillRect(px + 1, py + 8, 14, 1);
+}
+function drawDumpster(c, px, py) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawDumpster, px, py); return; }
+  c.fillStyle = '#333'; c.fillRect(px + 2, py + 14, 3, 2); c.fillRect(px + 11, py + 14, 3, 2);
+  c.fillStyle = '#2f7a4a'; c.fillRect(px + 1, py + 5, 14, 10);
+  c.fillStyle = '#245e38'; c.fillRect(px, py + 2, 16, 4); c.fillRect(px + 1, py + 10, 14, 1);
+  c.fillStyle = '#1b4a2a'; c.fillRect(px + 6, py + 3, 4, 1);
+  c.fillStyle = '#9ad6a8'; c.fillRect(px + 4, py + 7, 2, 2);
+}
+function drawLamp(c, px, py, broken) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawLamp, px, py, broken); return; }
+  if (!broken) { c.globalAlpha = 0.07; blob(c, px + 8, py + 10, 22, 14, '#ffe6a0'); blob(c, px + 8, py + 10, 14, 9, '#ffe6a0'); c.globalAlpha = 1; }
+  c.fillStyle = '#55555f'; c.fillRect(px + 7, py + 3, 2, 12); c.fillRect(px + 5, py + 14, 6, 2);
+  c.fillStyle = broken ? '#3a3a44' : '#ffe9a0'; c.fillRect(px + 5, py + 1, 6, 4);
+  c.fillStyle = broken ? '#55555f' : '#fff8d0'; c.fillRect(px + 6, py + 2, 4, 2);
+  if (broken) { c.fillStyle = '#1a1a22'; c.fillRect(px + 6, py + 1, 1, 2); c.fillRect(px + 9, py + 3, 1, 1); }
+}
+function drawUFO(c, px, py) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawUFO, px, py); return; }
+  const cx = px + 24, cy = py + 20;
+  shadowBlob(c, cx, cy + 10, 22, 4);
+  c.fillStyle = '#3a3a48'; c.fillRect(cx - 18, cy + 6, 3, 5); c.fillRect(cx + 15, cy + 6, 3, 5); c.fillRect(cx - 1, cy + 7, 3, 5);
+  blob(c, cx, cy, 23, 7, '#8a8a9a'); blob(c, cx, cy - 2, 22, 6, '#b0b0c0'); blob(c, cx, cy - 4, 18, 4, '#c8c8d8');
+  c.fillStyle = '#5a5a6a'; c.fillRect(cx - 22, cy + 1, 44, 1);
+  for (let i = -3; i <= 3; i++) { c.fillStyle = (i % 2) ? '#ff4fd8' : '#3fbf3f'; c.fillRect(cx + i * 6 - 1, cy + 2, 2, 2); }
+  blob(c, cx, cy - 9, 8, 7, '#6fd0e8'); blob(c, cx - 2, cy - 11, 4, 3, '#c0f0ff');
+  c.fillStyle = '#2e8b2e'; c.fillRect(cx - 2, cy - 10, 4, 4); c.fillStyle = '#111'; c.fillRect(cx - 2, cy - 9, 1, 1); c.fillRect(cx + 1, cy - 9, 1, 1);
+  c.fillStyle = '#3a3a48'; c.fillRect(cx - 1, cy - 18, 1, 5); c.fillStyle = '#ff4fd8'; c.fillRect(cx - 2, cy - 19, 3, 1);
+}
+function drawTable(c, px, py, big) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawTable, px, py, big); return; }
+  if (big) {
+    shadowBlob(c, px + 16, py + 18, 14, 11);
+    blob(c, px + 16, py + 16, 14, 13, '#d8c9a8');
+    blob(c, px + 16, py + 15, 13, 12, '#f1ead8');
+    // piattini e bacchette dei clienti
+    [[8, 9], [24, 9], [8, 23], [24, 23]].forEach(p => {
+      c.fillStyle = '#ffffff'; c.fillRect(px + p[0] - 2, py + p[1] - 2, 5, 5);
+      c.fillStyle = '#c0392b'; c.fillRect(px + p[0], py + p[1], 1, 1);
+      c.fillStyle = '#c99a5f'; c.fillRect(px + p[0] + 4, py + p[1] - 2, 1, 5);
+    });
+    c.fillStyle = '#222'; c.fillRect(px + 14, py + 14, 4, 4); c.fillStyle = '#4a2a10'; c.fillRect(px + 15, py + 15, 2, 2);
+  } else {
+    shadowBlob(c, px + 8, py + 10, 6, 5);
+    blob(c, px + 8, py + 8, 6, 5, '#f1ead8');
+  }
+}
+function drawPlant(c, px, py) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawPlant, px, py); return; }
+  c.fillStyle = '#a0522d'; c.fillRect(px + 4, py + 10, 8, 6); c.fillStyle = '#7a3a1e'; c.fillRect(px + 4, py + 10, 8, 1);
+  blob(c, px + 8, py + 6, 5, 4, '#2f8f3f'); blob(c, px + 6, py + 4, 3, 2, '#45b050'); blob(c, px + 11, py + 5, 2, 2, '#45b050');
+}
+function drawCrate(c, px, py, tx, ty) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawCrate, px, py, tx, ty); return; }
+  c.fillStyle = '#9b6a3b'; c.fillRect(px + 1, py + 2, 14, 14);
+  c.fillStyle = '#7a4f28'; c.fillRect(px + 1, py + 2, 14, 1); c.fillRect(px + 1, py + 8, 14, 1); c.fillRect(px + 1, py + 15, 14, 1); c.fillRect(px + 1, py + 2, 1, 14); c.fillRect(px + 14, py + 2, 1, 14);
+  c.fillStyle = '#5a3a1e'; c.fillRect(px + 3, py + 4, 1, 3); c.fillRect(px + 12, py + 11, 1, 3);
+  c.fillStyle = '#c99a5f'; c.fillRect(px + 4, py + 10, 8, 1); c.fillRect(px + 5, py + 12, 6, 1);
+  if (hash2(tx, ty) > 0.5) { c.fillStyle = '#c0392b'; c.fillRect(px + 6, py + 4, 4, 3); c.fillStyle = '#ffffff'; c.fillRect(px + 7, py + 5, 2, 1); }
+}
+function drawSack(c, px, py, tx, ty) {
+  if (FXS.on && c !== FXR) { fxSelf(c, drawSack, px, py, tx, ty); return; }
+  shadowBlob(c, px + 8, py + 14, 6, 2);
+  blob(c, px + 8, py + 9, 6, 6, '#d8c9a8'); blob(c, px + 8, py + 8, 5, 5, '#e9dcbc');
+  c.fillStyle = '#b8a888'; c.fillRect(px + 4, py + 3, 8, 2); c.fillRect(px + 7, py + 1, 2, 2);
+  c.fillStyle = '#c0392b'; c.fillRect(px + 6, py + 8, 1, 3); c.fillRect(px + 8, py + 7, 1, 5); c.fillRect(px + 5, py + 9, 4, 1); c.fillRect(px + 9, py + 10, 2, 1);
+  if (hash2(tx, ty) > 0.6) { c.fillStyle = '#f6f2e6'; c.fillRect(px + 12, py + 13, 2, 1); c.fillRect(px + 2, py + 14, 1, 1); }
+}
+// --- Creature e oggetti disegnati dalle funzioni originali di Rice Power 2.0 ----------------------
+// Chi esiste anche in Rice Power viene disegnato dalle sue funzioni (importate qui sotto così come
+// sono) dentro lo SpriteFX, e conservato come immagine: qui i nemici sono centinaia, ridisegnarli
+// a rettangoli a ogni frame costerebbe troppo. L'ombra a terra la disegna il gioco, a parte.
+let rpNoShadow = false;
+const RPE = { hidden: false, seed: 0, type: '', state: 'chase', moving: true, anim: 0, flash: 0, facing: 1, confused: 0, boss: false, hp: 1, maxHp: 1,
+  throwT: 0, alt: 0, dirx: 1, diry: 0, wig: 0, recoilT: 0, phase: 1, dying: false, tractor: 0 };
+function rpDrawEnemy(c, e) {
+  const si = Math.floor(e.seed * SHIRTS.length);
+  switch (e.type) {
+    case 'cittadino': drawHuman(c, 0, 0, e, { skin: '#f1c27d', hair: HAIRS[si], shirt: SHIRTS[si], pants: '#2d3e5a' }); break;
+    case 'cameriere': drawHuman(c, 0, 0, e, { skin: '#f1c27d', hair: '#222222', shirt: '#f4f4f4', pants: '#1a1a1a', vest: true }); drawTray(c, 0, 0, e); break;
+    case 'cliente': drawHuman(c, 0, 0, e, { skin: '#f1c27d', hair: '#6b4a2a', shirt: '#8e44ad', pants: '#333333', bib: true, chubby: true }); drawChopsticksHand(c, 0, 0, e); break;
+    case 'cuoco': drawHuman(c, 0, 0, e, { skin: '#f1c27d', hair: '#222222', shirt: '#ffffff', pants: '#222222', toque: true }); drawKnifeHand(c, 0, 0, e); break;
+    case 'gatto': drawCat(c, 0, 0, e); break;
+    case 'piccione': drawPigeon(c, 0, 0, e); break;
+    case 'cervo': drawDeer(c, 0, 0, e); break;
+    case 'lupo': drawWolf(c, 0, 0, e); break;
+    case 'orso': drawBear(c, 0, 0, e, false); break;
+    case 'orso_boss': drawBear(c, 0, 0, e, true); break;
+    case 'calamaro': drawSquid(c, 0, 0, e, false); break;
+    case 'tako': drawSquid(c, 0, 0, e, true); break;
+    case 'serpente': drawSnake(c, 0, 0, e); break;
+    case 'pollo': drawChicken(c, 0, 0, e); break;
+    case 'scout': drawScout(c, 0, 0, e); break;
+    case 'laser': drawLaserAlien(c, 0, 0, e); break;
+    case 'pesante': drawHeavyAlien(c, 0, 0, e); break;
+    case 'drone': drawDrone(c, 0, 0, e); break;
+    case 'hunter': drawHunter(c, 0, 0, e); break;
+    case 'gnamzor': drawGnamzor(c, 0, 0, e); break;
+    case 'chef': drawChef(c, 0, 0, e); break;
+  }
+}
+function rpRecord(e) { rpNoShadow = true; FXS.begin(); rpDrawEnemy(FXR, e); rpNoShadow = false; FXS.rawN = 0; }
+// Set di sprite (stessa forma di spriteSet) per una creatura di Rice Power: fino a 4 pose del passo,
+// i due versi disegnati ciascuno con la luce dal lato giusto. seed sceglie la variante (i cittadini).
+function rpSet(type, seed, boss) {
+  const e = RPE; e.type = type; e.seed = seed || 0; e.boss = !!boss; e.facing = 1; e.dirx = 1;
+  const anims = [], seen = new Set();
+  for (let i = 0; i < 24 && anims.length < 4; i++) { e.anim = i / 24; rpRecord(e); if (FXS.n && !seen.has(FXS.hash)) { seen.add(FXS.hash); anims.push(e.anim); } }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (let d = 0; d < 2; d++) for (const a of anims) {
+    e.facing = d ? -1 : 1; e.dirx = e.facing; e.anim = a; rpRecord(e);
+    if (FXS.minX < x0) x0 = FXS.minX; if (FXS.minY < y0) y0 = FXS.minY; if (FXS.maxX > x1) x1 = FXS.maxX; if (FXS.maxY > y1) y1 = FXS.maxY;
+  }
+  const W = x1 - x0 + 2, H = y1 - y0 + 2, hh = H >> 1;
+  const set = { w: W, h: H, hw: 1 - x0, hh, foot: 1 - y0 - hh - 1, fr: [[], []], wh: [[], []] };
+  for (let d = 0; d < 2; d++) for (const a of anims) {
+    e.facing = d ? -1 : 1; e.dirx = e.facing; e.anim = a;
+    const cv = mk(W, H, c => { rpRecord(e); FXS.end(c, 1 - x0, 1 - y0, null); });
+    set.fr[d].push(cv); set.wh[d].push(silhouette(cv, '#ffffff'));
+  }
+  return set;
+}
+// Sostituisce gli sprite delle creature che Survivors ha in comune con Rice Power
+function buildRpSprites() {
+  SPR.cittadino = [0.1, 0.3, 0.5, 0.7, 0.9].map(sd => rpSet('cittadino', sd));
+  const M = { cameriere: 'cameriere', cliente: 'cliente', gatto: 'gatto', piccione: 'piccione', cervo: 'cervo', lupo: 'lupo', orso: 'orso',
+    serpente: 'serpente', calamaro: 'calamaro', pollo: 'pollo', scout: 'scout', alienlaser: 'laser', pesante: 'pesante', drone: 'drone',
+    hunter: 'hunter', aiutocuoco: 'cuoco' };
+  for (const k in M) SPR[k] = rpSet(M[k], 0.5);
+  SPR.grandorso = rpSet('orso_boss', 0.5, true); SPR.tako = rpSet('tako', 0.5, true);
+  SPR.gnamzor = rpSet('gnamzor', 0.5, true); SPR.chef = rpSet('chef', 0.5, true);
+  for (const k in SPR.sil) { const sp = Array.isArray(SPR[k]) ? SPR[k][0] : SPR[k]; SPR.sil[k] = silhouette(sp.fr[0][0], '#0a0a16'); }
+}
+// Oggetto di Rice Power (albero, auto, lampione...) come immagine. vars = lista di argomenti
+// [tx, ty, extra]: una variante per ciascuno, tutte con lo stesso ingombro e la stessa origine.
+function rpObj(fn, vars) {
+  vars = vars || [[1, 1]];
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  const rec = v => { rpNoShadow = true; FXS.begin(); fn(FXR, 0, 0, v[0], v[1], v[2]); rpNoShadow = false; FXS.rawN = 0; };
+  for (const v of vars) { rec(v); if (FXS.minX < x0) x0 = FXS.minX; if (FXS.minY < y0) y0 = FXS.minY; if (FXS.maxX > x1) x1 = FXS.maxX; if (FXS.maxY > y1) y1 = FXS.maxY; }
+  const out = vars.map(v => { const cv = mk(x1 - x0 + 2, y1 - y0 + 2, c => { rec(v); FXS.end(c, 1 - x0, 1 - y0, null); }); cv.fx = true; cv.ox = 1 - x0; cv.oy = 1 - y0; return cv; });
+  return out.length === 1 ? out[0] : out;
+}
+// ostacolo fatto con un oggetto di Rice Power: la base del suo tile (tw x th) poggia sulla linea dei piedi
+function obRP(k, img, tw, th, w, h, base, shRx, shRy, opt) {
+  const i0 = Array.isArray(img) ? img[0] : img;
+  obDef(k, img, -(i0.ox + tw / 2), base - (i0.oy + th), w, h, base, shRx, shRy, opt);
+}
+function buildRpObjects() {
+  const carVars = burnt => { const v = [], got = {}; for (let tx = 0; tx < 400 && v.length < CAR_COLORS.length; tx++) { const i = Math.floor(hash2(tx, 0) * CAR_COLORS.length); if (!got[i]) { got[i] = 1; v.push([tx, 0, burnt]); } } return burnt ? [v[0]] : v; };
+  const O = OBSPR;
+  O.rpCarH = rpObj(drawCarH, carVars(false)); O.rpCarV = rpObj(drawCarV, carVars(false));
+  O.rpBench = rpObj((c, x, y) => drawBench(c, x, y)); O.rpDump = rpObj((c, x, y) => drawDumpster(c, x, y));
+  O.rpLamp = rpObj((c, x, y) => drawLamp(c, x, y, false)); O.rpPlant = rpObj((c, x, y) => drawPlant(c, x, y));
+  O.rpTree = rpObj(drawTree, [[1, 1], [2, 5], [4, 3]]); O.rpPine = rpObj(drawPine, [[1, 1], [3, 2]]);
+  O.rpRock = rpObj(drawBoulder, [[1, 1, false], [2, 3, false], [5, 2, false]]); O.rpLRock = rpObj(drawBoulder, [[1, 1, true], [2, 3, true]]);
+  O.rpScare = rpObj((c, x, y) => drawScarecrow(c, x, y)); O.rpSLant = rpObj((c, x, y) => drawStoneLantern(c, x, y));
+  O.rpPalm = rpObj(drawPalm, [[1, 1], [2, 2], [3, 1]]); O.rpPillar = rpObj(drawPillar, [[1, 1], [2, 1]]); O.rpBush = rpObj(drawBush, [[1, 1], [2, 2], [3, 3]]);
+  O.rpWreckH = rpObj(drawCarH, carVars(true)); O.rpWreckV = rpObj(drawCarV, carVars(true)); O.rpUfo = rpObj((c, x, y) => drawUFO(c, x, y));
+  O.rpTable = rpObj((c, x, y) => drawTable(c, x, y, false)); O.rpSack = rpObj(drawSack, [[1, 1], [2, 2]]); O.rpCrate = rpObj(drawCrate, [[1, 1], [2, 2]]);
+}
+const BUILDING_PALETTES = [
+  { roof: '#5c4a73', roofDark: '#4a3b5e', wall: '#7d6b9a', wallDark: '#5c4a73' },
+  { roof: '#73484a', roofDark: '#5e3a3b', wall: '#9a6b6d', wallDark: '#73484a' },
+  { roof: '#48607a', roofDark: '#3a4e63', wall: '#6b86a3', wallDark: '#48607a' },
+  { roof: '#6f6a46', roofDark: '#585436', wall: '#9a9466', wallDark: '#6f6a46' },
+  { roof: '#466b5c', roofDark: '#38564a', wall: '#689a86', wallDark: '#466b5c' },
+];
+function drawBuilding(c, px, py, tx, ty, map, secret) {
+  let pal = BUILDING_PALETTES[Math.floor(hash2(Math.floor(tx / 6) * 7 + 3, Math.floor(ty / 6) * 13 + 1) * BUILDING_PALETTES.length)];
+  const inv = map.theme === 'invaded';
+  if (inv) pal = { roof: '#2e2a3c', roofDark: '#221e2e', wall: '#3e3850', wallDark: '#2e2a3c' };
+  const south = map.get(tx, ty + 1);
+  const facade = !map.isSolidChar(south);
+  if (!facade) {
+    c.fillStyle = pal.roof; c.fillRect(px, py, 16, 16);
+    c.fillStyle = pal.roofDark;
+    for (let i = 0; i < 16; i += 4) c.fillRect(px, py + i, 16, 1);
+    if (!secret && hash2(tx, ty) > 0.72) { // condizionatore / lucernario
+      c.fillStyle = '#8a8a96'; c.fillRect(px + 4, py + 5, 6, 5);
+      c.fillStyle = '#5a5a66'; c.fillRect(px + 5, py + 6, 4, 1); c.fillRect(px + 5, py + 8, 4, 1);
+    }
+    if (secret) drawCrack(c, px, py);
+  } else {
+    c.fillStyle = pal.wall; c.fillRect(px, py, 16, 16);
+    c.fillStyle = pal.wallDark; c.fillRect(px, py, 16, 2); c.fillRect(px, py + 15, 16, 1);
+    const lit = inv ? hash2(tx * 3, ty * 5) > 0.82 : hash2(tx * 3, ty * 5) > 0.45;
+    c.fillStyle = pal.wallDark; c.fillRect(px + 4, py + 4, 8, 8);
+    c.fillStyle = lit ? (inv ? '#3fbf3f' : '#ffd86b') : '#1c1c2a'; c.fillRect(px + 5, py + 5, 6, 6);
+    c.fillStyle = lit ? (inv ? '#9ef29e' : '#ffb347') : '#2a2a3c'; c.fillRect(px + 8, py + 5, 1, 6); c.fillRect(px + 5, py + 8, 6, 1);
+    if (inv && hash2(tx * 7, ty * 11) > 0.7) { c.fillStyle = '#15121c'; c.fillRect(px + 6, py + 6, 2, 2); c.fillRect(px + 9, py + 8, 1, 2); c.fillStyle = '#0a0a10'; c.fillRect(px + 2, py + 12, 1, 3); c.fillRect(px + 13, py + 2, 1, 4); } // vetri rotti e crepe
+    if (secret) drawCrack(c, px, py);
+  }
+}
+function drawCrack(c, px, py) {
+  c.fillStyle = '#1a1420';
+  c.fillRect(px + 6, py, 1, 3); c.fillRect(px + 7, py + 3, 1, 3); c.fillRect(px + 6, py + 6, 1, 2); c.fillRect(px + 8, py + 8, 1, 3);
+  c.fillRect(px + 7, py + 11, 1, 3); c.fillRect(px + 9, py + 14, 1, 2); c.fillRect(px + 4, py + 9, 2, 1); c.fillRect(px + 10, py + 5, 2, 1);
+  c.fillStyle = '#b0a8c0'; c.fillRect(px + 7, py + 1, 1, 2); c.fillRect(px + 8, py + 4, 1, 2); c.fillRect(px + 9, py + 9, 1, 2);
+}
+// --- Palazzine della città: i palazzi di Rice Power (tetto a tegole, facciata con le finestre accese),
+//     in formato piccolo perché qui devono lasciare spazio alle orde. Contorno, spigoli e ombra
+//     portata (la luce arriva da nord-ovest) seguono le regole delle mappe di Rice Power 2.0.
+const SH_N16 = [0.34, 0.27, 0.2, 0.13, 0.08, 0.04], SH_W16 = [0.24, 0.16, 0.09, 0.04];
+function rpBuilding(wT, hT, pal, inv) {
+  let bx = 0;
+  for (let k = 0; k < 400; k++) if (Math.floor(hash2(k * 7 + 3, 14) * BUILDING_PALETTES.length) === pal) { bx = k * 6; break; }
+  const inside = (x, y) => x >= bx && x < bx + wT && y >= 6 && y < 6 + hT;
+  const map = { theme: inv ? 'invaded' : 'city', get: (x, y) => inside(x, y) ? '#' : '-', isSolidChar: ch => ch === '#' };
+  const W = wT * 16, H = hT * 16;
+  const cv = mk(W + 4, H + 6, c => {
+    for (let j = 0; j < hT; j++) for (let i = 0; i < wT; i++) drawBuilding(c, i * 16, j * 16, bx + i, 6 + j, map, false);
+    c.fillStyle = 'rgba(255,255,255,0.22)'; c.fillRect(0, 1, W, 1);
+    c.fillStyle = 'rgba(255,255,255,0.11)'; c.fillRect(1, 0, 1, H);
+    c.fillStyle = 'rgba(10,6,24,0.24)'; c.fillRect(W - 2, 0, 1, H);
+    c.fillStyle = 'rgba(16,12,26,0.88)'; c.fillRect(0, 0, W, 1); c.fillRect(0, H - 1, W, 1); c.fillRect(0, 0, 1, H); c.fillRect(W - 1, 0, 1, H);
+    c.fillStyle = '#0a0618';
+    for (let i = 0; i < 6; i++) { c.globalAlpha = SH_N16[i]; c.fillRect(0, H + i, W, 1); }
+    for (let i = 0; i < 4; i++) { c.globalAlpha = SH_W16[i]; c.fillRect(W + i, 0, 1, H); }
+    c.globalAlpha = 0.18; c.fillRect(W, H, 3, 2); c.fillRect(W, H + 2, 2, 1);
+    c.globalAlpha = 1;
+    for (let i = 0; i < wT; i++) {      // le finestre accese fanno luce
+      const lit = inv ? hash2((bx + i) * 3, (5 + hT) * 5) > 0.82 : hash2((bx + i) * 3, (5 + hT) * 5) > 0.45;
+      if (lit) glow(c, i * 16 + 8, H - 6, 10, inv ? '#3fbf3f' : '#ffc860', inv ? 0.5 : 0.22);
+    }
+  });
+  cv.fx = true; cv.ox = 0; cv.oy = 0;
+  return cv;
+}
+// Dove stanno, dentro la mappa di 512x512 che si ripete: [centro x, centro y, tile in larghezza, tipo città, tipo città invasa]
+const CITYB = [[248, 448, 5, 7, 35], [264, 64, 5, 7, 35], [456, 448, 3, 8, 36], [56, 64, 3, 8, 36]];
+function cityBuilding(cx, cy, o, inv) {
+  for (let i = 0; i < CITYB.length; i++) {
+    const b = CITYB[i];
+    if (!landmark(cx, cy, b[0], b[1], o, inv ? b[4] : b[3])) continue;
+    o.v = ((((Math.floor(o.x / GS) * 3 + Math.floor(o.y / GS) * 5 + i * 3) % 5) + 5) % 5);
+    return true;
+  }
+  return false;
+}
+// un punto cade dentro (o a ridosso di) una palazzina? Lì non si mettono altri ostacoli
+function inCityBuilding(px, py) {
+  const lx = ((px % GS) + GS) % GS, ly = ((py % GS) + GS) % GS;
+  for (let i = 0; i < CITYB.length; i++) {
+    const b = CITYB[i]; let dx = Math.abs(lx - b[0]), dy = Math.abs(ly - b[1]);
+    if (dx > GS / 2) dx = GS - dx; if (dy > GS / 2) dy = GS - dy;
+    if (dx < b[2] * 8 + 36 && dy < 16 + 32) return true;       // con un po' di largo: tra palazzina e ostacolo deve passarci un nemico
+  }
+  return false;
+}
+function buildRpBuildings() {
+  const five = (w, inv) => inv ? rpBuilding(w, 2, 0, true) : [0, 1, 2, 3, 4].map(p => rpBuilding(w, 2, p, false));
+  OBSPR.rpB5 = five(5, false); OBSPR.rpB3 = five(3, false); OBSPR.rpB5i = five(5, true); OBSPR.rpB3i = five(3, true);
+}
 function mk(w, h, fn) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d'); x.imageSmoothingEnabled = false; fn(x);
@@ -995,23 +2095,16 @@ function mk(w, h, fn) {
 function silhouette(src, col) {
   return mk(src.width, src.height, c => { c.drawImage(src, 0, 0); c.globalCompositeOperation = 'source-in'; c.fillStyle = col; c.fillRect(0, 0, src.width, src.height); });
 }
-function outlineOf(src, col) {
-  const sil = silhouette(src, col);
-  return mk(src.width + 2, src.height + 2, c => {
-    c.drawImage(sil, 0, 1); c.drawImage(sil, 2, 1); c.drawImage(sil, 1, 0); c.drawImage(sil, 1, 2);
-    c.drawImage(src, 1, 1);
-  });
-}
 function flipH(src) { return mk(src.width, src.height, c => { c.translate(src.width, 0); c.scale(-1, 1); c.drawImage(src, 0, 0); }); }
 const R = (c, x, y, w, h, col) => { c.fillStyle = col; c.fillRect(x, y, w, h); };
-function shadowBlob(c, x, y, rx, ry) { c.globalAlpha = 0.3; blob(c, x, y, rx, ry, '#000000'); c.globalAlpha = 1; }
+function shadowBlob(c, x, y, rx, ry) { if (rpNoShadow) return; c.globalAlpha = 0.3; blob(c, x, y, rx, ry, '#000000'); c.globalAlpha = 1; }
 
 // Set di sprite animato: fr[dir][frame] (dir 0 = destra, 1 = sinistra), wh = silhouette bianca
 function spriteSet(w, h, n, draw) {
   const set = { w: w + 2, h: h + 2, hw: (w + 2) >> 1, hh: (h + 2) >> 1, fr: [[], []], wh: [[], []] };
   for (let f = 0; f < n; f++) {
     const base = mk(w, h, c => draw(c, f));
-    const o = outlineOf(base, '#0b0b14'), fl = flipH(o);
+    const o = outlineOf(base, '#0b0b14'), fl = outlineOf(flipH(base), '#0b0b14');   // la luce arriva sempre da in alto a sinistra
     set.fr[0].push(o); set.fr[1].push(fl);
     set.wh[0].push(silhouette(o, '#ffffff')); set.wh[1].push(silhouette(fl, '#ffffff'));
   }
@@ -1034,36 +2127,6 @@ let GEMSP = null, SHADOW = null;
 
 function buildSprites() {
   // --- NEMICI --------------------------------------------------------------
-  SPR.cittadino = spriteSet(11, 15, 2, (c, f) => {
-    R(c, 3, 11, 2, 4 - f, '#3a3a4a'); R(c, 6, 11, 2, 3 + f, '#3a3a4a');
-    R(c, 2, 6, 7, 6, '#4a6fa5'); R(c, 2, 6, 7, 1, '#6b8fc5');
-    R(c, 1, 7, 1, 4, '#f1c27d'); R(c, 9, 6, 2, 2, '#f1c27d'); R(c, 10, 5, 1, 1, '#f1c27d');
-    R(c, 3, 0, 5, 6, '#f1c27d'); R(c, 3, 0, 5, 1, '#5a3a1e'); R(c, 3, 1, 1, 1, '#5a3a1e');
-    R(c, 4, 2, 1, 1, '#1a1a1a'); R(c, 6, 2, 1, 1, '#1a1a1a'); R(c, 4, 4, 3, 1, '#7a1e1e'); R(c, 7, 5, 1, 2, '#8fd3ff');
-  });
-  SPR.cameriere = spriteSet(12, 15, 2, (c, f) => {
-    R(c, 3, 11, 2, 4 - f, '#222222'); R(c, 6, 11, 2, 3 + f, '#222222');
-    R(c, 2, 6, 7, 6, '#ffffff'); R(c, 3, 7, 5, 5, '#2a2a3a'); R(c, 5, 6, 1, 6, '#ffffff'); R(c, 4, 6, 3, 1, '#d62828');
-    R(c, 8, 7, 1, 2, '#ffffff'); R(c, 9, 8, 3, 1, '#c8c8d4'); R(c, 10, 6, 2, 2, '#ffffff');
-    R(c, 3, 1, 5, 5, '#f1c27d'); R(c, 3, 0, 5, 2, '#222222'); R(c, 4, 3, 1, 1, '#111111'); R(c, 6, 3, 1, 1, '#111111'); R(c, 4, 5, 3, 1, '#c0392b');
-  });
-  SPR.gatto = spriteSet(13, 9, 2, (c, f) => {
-    R(c, 2, 3, 8, 4, '#9a9aa6'); R(c, 3, 6, 6, 1, '#c8c8d0'); R(c, 4, 3, 1, 2, '#7a7a86'); R(c, 6, 3, 1, 2, '#7a7a86');
-    R(c, 9, 2, 4, 4, '#9a9aa6'); R(c, 9, 1, 1, 1, '#9a9aa6'); R(c, 12, 1, 1, 1, '#9a9aa6'); R(c, 11, 3, 1, 1, '#5ef05e'); R(c, 12, 4, 1, 1, '#f2b8c6');
-    R(c, 0, 2 - f, 2, 1, '#9a9aa6'); R(c, 0, 1 - f, 1, 1, '#9a9aa6');
-    R(c, 3, 7, 1, 2 - f, '#7a7a86'); R(c, 5, 7, 1, 1 + f, '#7a7a86'); R(c, 8, 7, 1, 2 - f, '#7a7a86'); R(c, 9, 7, 1, 1 + f, '#7a7a86');
-  });
-  SPR.cliente = spriteSet(12, 15, 2, (c, f) => {
-    R(c, 3, 11, 2, 4 - f, '#3a3a4a'); R(c, 6, 11, 2, 3 + f, '#3a3a4a');
-    R(c, 2, 6, 7, 6, '#9b59b6'); R(c, 4, 6, 3, 3, '#ffffff'); R(c, 5, 8, 1, 1, '#ffffff');
-    R(c, 9, 7, 3, 1, '#c99a5f'); R(c, 9, 8, 3, 1, '#e0b878'); R(c, 8, 7, 1, 2, '#f1c27d');
-    R(c, 3, 0, 5, 6, '#f1c27d'); R(c, 3, 0, 5, 1, '#3a2a1a'); R(c, 4, 2, 1, 2, '#1a1a1a'); R(c, 6, 2, 1, 2, '#1a1a1a'); R(c, 4, 4, 3, 1, '#c0392b');
-  });
-  SPR.piccione = spriteSet(12, 8, 2, (c, f) => {
-    R(c, 2, 2, 6, 4, '#8a8a96'); R(c, 3, 5, 4, 1, '#c8c8d0'); R(c, 8, 1, 3, 3, '#4a9a5a'); R(c, 11, 2, 1, 1, '#ff9933'); R(c, 9, 2, 1, 1, '#111111');
-    R(c, 0, 3, 2, 2, '#6a6a76'); R(c, 4, 6, 1, 2, '#ff9933'); R(c, 6, 6, 1, 2, '#ff9933');
-    if (f) { R(c, 3, 5, 4, 2, '#6a6a76'); R(c, 4, 7, 2, 1, '#6a6a76'); } else { R(c, 3, 0, 4, 2, '#6a6a76'); R(c, 4, 0, 2, 1, '#8a8a96'); }
-  });
   SPR.capocameriere = spriteSet(24, 28, 2, (c, f) => {
     R(c, 6, 20, 4, 8 - f, '#222222'); R(c, 14, 20, 4, 7 + f, '#222222');
     R(c, 4, 10, 16, 10, '#f4f4fa'); R(c, 4, 14, 16, 2, '#d62828'); R(c, 11, 11, 2, 3, '#c8c8d4'); R(c, 11, 17, 2, 1, '#c8c8d4');
@@ -1085,70 +2148,13 @@ function buildSprites() {
     R(c, 22, 2, 2, 1, '#e8303f'); R(c, 23, 3, 1, 1, '#e8303f');
   });
   // --- NEMICI: RISAIA DI MONTAGNA ------------------------------------------
-  SPR.cervo = spriteSet(19, 17, 2, (c, f) => {
-    // zampe sottili (le lontane più scure), zoccoli
-    R(c, 4, 12, 1, 5 - f, '#6a4626'); R(c, 6, 12, 1, 4 + f, '#8a5a2e'); R(c, 11, 12, 1, 4 + f, '#6a4626'); R(c, 13, 12, 1, 5 - f, '#8a5a2e');
-    R(c, 4, 16 - f, 1, 1, '#2a1a10'); R(c, 6, 15 + f, 1, 1, '#2a1a10'); R(c, 11, 15 + f, 1, 1, '#2a1a10'); R(c, 13, 16 - f, 1, 1, '#2a1a10');
-    blob(c, 8, 9, 6, 3, '#a86a3a'); R(c, 4, 6, 8, 1, '#c98a52'); R(c, 5, 11, 7, 1, '#e8d0a8');
-    R(c, 5, 8, 1, 1, '#d8a878'); R(c, 8, 7, 1, 1, '#d8a878'); R(c, 10, 9, 1, 1, '#d8a878');     // macchioline
-    R(c, 1, 7, 2, 2, '#f6f2e6'); R(c, 2, 9, 1, 1, '#e8d0a8');                                   // codino bianco
-    R(c, 12, 4, 3, 5, '#a86a3a'); R(c, 13, 8, 2, 2, '#c98a52');                                 // collo
-    R(c, 13, 2, 4, 4, '#a86a3a'); R(c, 16, 3, 2, 3, '#c98a52'); R(c, 18, 3, 1, 1, '#1a1a1a'); R(c, 15, 3, 1, 1, '#1a1a1a'); R(c, 12, 2, 1, 2, '#8a5a2e');
-    R(c, 14, 0, 1, 2, '#e9d8a6'); R(c, 13, 0, 1, 1, '#e9d8a6'); R(c, 16, 0, 1, 2, '#e9d8a6'); R(c, 17, 0, 1, 1, '#e9d8a6');    // palchi
-  });
-  SPR.lupo = spriteSet(18, 12, 2, (c, f) => {
-    R(c, 3, 8, 1, 4 - f, '#3a3a44'); R(c, 5, 8, 1, 3 + f, '#4a4a56'); R(c, 11, 8, 1, 3 + f, '#3a3a44'); R(c, 13, 8, 1, 4 - f, '#4a4a56');
-    blob(c, 8, 6, 6, 2, '#6a6a78'); R(c, 3, 4, 10, 1, '#4a4a56'); R(c, 5, 7, 7, 1, '#b8b8c6');
-    R(c, 0, 3 - f, 3, 2, '#5a5a66'); R(c, 0, 2 - f, 2, 1, '#4a4a56'); R(c, 0, 4 - f, 1, 1, '#c8c8d4');                         // coda folta
-    R(c, 12, 2, 4, 4, '#6a6a78'); R(c, 15, 4, 3, 2, '#7a7a88'); R(c, 17, 4, 1, 1, '#1a1a1a'); R(c, 15, 6, 2, 1, '#2a2a34');
-    R(c, 14, 3, 1, 1, '#ffd84a'); R(c, 12, 0, 1, 2, '#3a3a44'); R(c, 14, 0, 1, 2, '#3a3a44'); R(c, 12, 5, 2, 1, '#c8c8d4');
-  });
-  SPR.orso = spriteSet(21, 17, 2, (c, f) => {
-    R(c, 3, 13, 3, 4 - f, '#4a2e16'); R(c, 7, 13, 3, 3 + f, '#5a3a1e'); R(c, 12, 13, 3, 3 + f, '#4a2e16'); R(c, 15, 13, 3, 4 - f, '#5a3a1e');
-    blob(c, 10, 9, 9, 5, '#6a4424'); blob(c, 9, 7, 6, 2, '#7e5430'); R(c, 5, 13, 9, 1, '#4a2e16');
-    R(c, 0, 8, 2, 2, '#4a2e16');                                                                 // codino
-    blob(c, 17, 6, 3, 3, '#6a4424'); R(c, 15, 2, 2, 2, '#4a2e16'); R(c, 18, 2, 2, 2, '#4a2e16'); R(c, 16, 3, 1, 1, '#c9a878');
-    R(c, 18, 6, 3, 3, '#c9a878'); R(c, 20, 6, 1, 1, '#1a1a1a'); R(c, 17, 5, 1, 1, '#1a1a1a'); R(c, 19, 8, 2, 1, '#5a2a1a');
-  });
-  SPR.lupoalfa = spriteSet(24, 16, 2, (c, f) => {
-    R(c, 4, 11, 2, 5 - f, '#242430'); R(c, 7, 11, 2, 4 + f, '#2e2e3a'); R(c, 15, 11, 2, 4 + f, '#242430'); R(c, 18, 11, 2, 5 - f, '#2e2e3a');
-    blob(c, 11, 8, 9, 4, '#3e3e4a'); R(c, 7, 11, 9, 1, '#9a9aa8');
-    for (let i = 0; i < 5; i++) R(c, 5 + i * 3, 3, 2, 1, '#242430');                             // pelo irto sulla schiena
-    R(c, 0, 4 - f, 4, 3, '#2e2e3a'); R(c, 0, 3 - f, 2, 1, '#242430'); R(c, 0, 6 - f, 1, 1, '#c8c8d4');
-    R(c, 17, 2, 5, 6, '#3e3e4a'); R(c, 21, 5, 3, 3, '#52525e'); R(c, 23, 5, 1, 1, '#0a0a10'); R(c, 21, 8, 1, 1, '#ffffff'); R(c, 23, 8, 1, 1, '#ffffff');
-    R(c, 20, 4, 1, 1, '#ff3030'); R(c, 19, 3, 3, 1, '#1a1a24'); R(c, 17, 0, 2, 2, '#242430'); R(c, 20, 0, 2, 2, '#242430');
-    R(c, 15, 6, 3, 3, '#c8c8d4'); R(c, 18, 5, 1, 2, '#e8303f');                                  // collare di pelo chiaro, cicatrice
-  });
-  SPR.grandorso = spriteSet(34, 38, 2, (c, f) => {
-    R(c, 9, 29, 7, 9 - f, '#3a2410'); R(c, 19, 29, 7, 8 + f, '#3a2410'); R(c, 8, 37 - f, 9, 2, '#241708'); R(c, 18, 36 + f, 9, 2, '#241708');
-    R(c, 5, 13, 24, 18, '#5a3a1e'); R(c, 11, 15, 12, 13, '#7a4e26'); R(c, 13, 20, 8, 5, '#f1e4c8');
-    R(c, 0, 15, 6, 11, '#5a3a1e'); R(c, 0, 25, 6, 3, '#3a2410'); R(c, 28, 14, 6, 10, '#5a3a1e'); R(c, 28, 23, 6, 3, '#3a2410');
-    R(c, 8, 0, 16, 14, '#7a4e26'); R(c, 7, 2, 5, 5, '#5a3a1e'); R(c, 24, 2, 5, 5, '#5a3a1e');
-    R(c, 12, 5, 4, 3, '#1a1a1a'); R(c, 19, 5, 4, 3, '#1a1a1a'); R(c, 13, 6, 1, 1, '#e8303f'); R(c, 20, 6, 1, 1, '#e8303f');
-    R(c, 13, 9, 9, 3, '#3a2410'); R(c, 15, 11, 5, 2, '#1a1a1a'); R(c, 10, 9, 2, 1, '#1a1a1a'); R(c, 23, 9, 2, 1, '#1a1a1a');
+  SPR.lupoalfa = spriteSet(22, 15, 2, (c, f) => {
+    R(c, 3, 12, 3, 3 - f, '#242430'); R(c, 8, 12 + f, 3, 3 - f, '#242430'); R(c, 12, 12 - f, 3, 3 + f, '#242430'); R(c, 16, 12, 3, 3 + f, '#242430');
+    R(c, 1, 4, 17, 8, '#3a3a44'); R(c, 1, 4, 17, 2, '#52525e'); R(c, 4, 9, 9, 3, '#c8c8d4');
+    R(c, 17, 2, 5, 5, '#3a3a44'); R(c, 20, 2, 1, 2, '#e8303f'); R(c, 18, 0, 1, 2, '#242430'); R(c, 15, 0, 1, 2, '#242430');
+    R(c, 0, 1, 2, 3, '#242430');
   });
   // --- NEMICI: ISOLA DEL VULCANO --------------------------------------------
-  SPR.serpente = spriteSet(17, 9, 2, (c, f) => {
-    // corpo a S che ondeggia
-    R(c, 1, 5 + f, 4, 3, '#4a9a4a'); R(c, 4, 4 - f, 4, 3, '#3f8a3f'); R(c, 7, 5 + f, 4, 3, '#4a9a4a'); R(c, 10, 4 - f, 4, 3, '#3f8a3f');
-    R(c, 2, 5 + f, 2, 1, '#8a5ab8'); R(c, 8, 5 + f, 2, 1, '#8a5ab8'); R(c, 5, 4 - f, 2, 1, '#d0f050');
-    R(c, 13, 2, 4, 4, '#4a9a4a'); R(c, 14, 3, 1, 1, '#ffd84a'); R(c, 15, 3, 1, 1, '#1a1a1a');
-    R(c, 17 - f, 4, 1, 1, '#e8303f'); R(c, 16, 4, 1, 1, '#e8303f');
-  });
-  SPR.calamaro = spriteSet(13, 14, 2, (c, f) => {
-    blob(c, 6, 5, 5, 5, '#ff5a2a'); blob(c, 5, 3, 3, 2, '#ff8a52');
-    R(c, 4, 0, 2, 2, '#ffd84a'); R(c, 7, 0, 2, 2, '#ffd84a'); R(c, 5, -1 + 1, 1, 1, '#fff6b0'); R(c, 8, 0, 1, 1, '#fff6b0');
-    R(c, 3, 5, 2, 2, '#ffffff'); R(c, 8, 5, 2, 2, '#ffffff'); R(c, 4, 6, 1, 1, '#1a1a1a'); R(c, 9, 6, 1, 1, '#1a1a1a');
-    for (let i = 0; i < 4; i++) { const tx = 2 + i * 3, wig = (i + f) % 2; R(c, tx, 9, 2, 4 - wig, '#b01818'); R(c, tx, 12 - wig, 2, 1, '#8a1010'); }
-  });
-  SPR.pollo = spriteSet(14, 14, 2, (c, f) => {
-    R(c, 4, 11, 1, 3 - f, '#e8a020'); R(c, 7, 11 + f, 1, 3 - f, '#e8a020');
-    blob(c, 6, 7, 5, 4, '#f4f4fa'); R(c, 3, 8, 6, 3, '#e8e8f0');
-    R(c, 5, 0, 4, 5, '#f4f4fa'); R(c, 5, 0, 2, 1, '#e8303f'); R(c, 6, -1 + 1, 1, 1, '#e8303f');
-    R(c, 9, 2, 2, 1, '#ffd84a'); R(c, 7, 1, 1, 1, '#1a1a1a');
-    R(c, 9, 6, 5, 2, '#3a3a44'); R(c, 13, 5, 1, 2, '#2a2a34'); R(c, 9, 8, 2, 1, '#5a5a66'); // la mitragliatrice
-    R(c, 1, 6, 2, 3, '#e8e8f0');
-  });
   SPR.gallo = spriteSet(24, 26, 2, (c, f) => {
     R(c, 7, 20, 2, 6 - f, '#e8a020'); R(c, 13, 20 + f, 2, 6 - f, '#e8a020'); R(c, 6, 25 - f, 4, 1, '#c88010'); R(c, 12, 25, 4, 1, '#c88010');
     blob(c, 11, 13, 8, 7, '#f4f4fa'); R(c, 5, 14, 11, 5, '#e8e8f0');
@@ -1158,68 +2164,8 @@ function buildSprites() {
     R(c, 15, 4, 3, 2, '#ffd84a'); R(c, 11, 3, 2, 2, '#1a1a1a'); R(c, 9, 7, 2, 2, '#e8303f');
     R(c, 15, 11, 9, 4, '#2a2a3a'); R(c, 22, 10, 2, 2, '#1a1a24'); R(c, 15, 15, 3, 2, '#5a5a66'); R(c, 18, 12, 2, 1, '#8a8a96'); // mitragliatrice pesante
   });
-  SPR.tako = spriteSet(34, 34, 2, (c, f) => {
-    blob(c, 17, 12, 13, 11, '#d62828'); blob(c, 13, 8, 6, 4, '#ff6a4a');
-    R(c, 10, 0, 3, 4, '#ff7a1a'); R(c, 15, -1 + 1, 4, 5, '#ffd84a'); R(c, 21, 0, 3, 4, '#ff7a1a'); R(c, 16, 1, 2, 2, '#fff6b0'); // corona di fiamme
-    R(c, 9, 10, 5, 4, '#ffffff'); R(c, 20, 10, 5, 4, '#ffffff'); R(c, 11, 11, 2, 2, '#1a1a1a'); R(c, 22, 11, 2, 2, '#1a1a1a');
-    R(c, 8, 8, 5, 2, '#8a1010'); R(c, 21, 8, 5, 2, '#8a1010'); // sopracciglia arrabbiate
-    R(c, 14, 16, 6, 3, '#8a1010'); R(c, 15, 17, 4, 1, '#1a1a28');
-    for (let i = 0; i < 5; i++) { const tx = 4 + i * 6, wig = (i + f) % 2; R(c, tx, 22, 4, 9 - wig * 2, '#b01818'); R(c, tx, 29 - wig * 2, 4, 2, '#d62828'); R(c, tx + 1, 31 - wig * 2, 2, 2, '#ff8a52'); }
-  });
   // --- NEMICI: CITTÀ INVASA ---------------------------------------------------
-  SPR.scout = spriteSet(12, 11, 2, (c, f) => {
-    blob(c, 6, 5, 4, 4, '#5ef05e'); R(c, 4, 2, 4, 2, '#5ef05e');
-    R(c, 4, 4, 2, 2, '#1a1a1a'); R(c, 7, 4, 2, 2, '#1a1a1a'); R(c, 4, 4, 1, 1, '#d8ffd8'); R(c, 7, 4, 1, 1, '#d8ffd8');
-    R(c, 5, 8, 3, 1, '#2a8a3a');
-    if (f) { R(c, 0, 5, 3, 2, '#2a8a3a'); R(c, 9, 5, 3, 2, '#2a8a3a'); } else { R(c, 1, 2, 2, 3, '#2a8a3a'); R(c, 9, 2, 2, 3, '#2a8a3a'); }
-    R(c, 5, 0, 1, 2, '#2a8a3a'); R(c, 7, 0, 1, 2, '#2a8a3a'); R(c, 4, 0, 1, 1, '#d8ffd8'); R(c, 8, 0, 1, 1, '#d8ffd8');
-  });
-  SPR.alienlaser = spriteSet(13, 15, 2, (c, f) => {
-    R(c, 3, 11, 2, 4 - f, '#2a6a3a'); R(c, 7, 11, 2, 3 + f, '#2a6a3a');
-    R(c, 2, 6, 8, 6, '#8a5ab8'); R(c, 2, 6, 8, 1, '#a87ad0'); R(c, 4, 8, 4, 2, '#5a3a8a');
-    R(c, 3, 0, 6, 6, '#3fa84a'); R(c, 2, 2, 8, 2, '#3fa84a');
-    R(c, 3, 2, 2, 2, '#1a1a1a'); R(c, 7, 2, 2, 2, '#1a1a1a'); R(c, 3, 2, 1, 1, '#5ef05e'); R(c, 7, 2, 1, 1, '#5ef05e');
-    R(c, 10, 7, 3, 2, '#5a5a66'); R(c, 12, 6, 1, 4, '#5ef05e'); R(c, 10, 9, 2, 1, '#44444e');
-  });
-  SPR.pesante = spriteSet(18, 17, 2, (c, f) => {
-    R(c, 4, 13, 4, 4 - f, '#1d4a28'); R(c, 11, 13 + f, 4, 4 - f, '#1d4a28');
-    R(c, 2, 5, 14, 9, '#2a6a3a'); R(c, 2, 5, 14, 2, '#3a8a4a'); R(c, 4, 8, 10, 4, '#8a8a96'); R(c, 6, 9, 2, 2, '#5ef05e');
-    R(c, 0, 6, 3, 6, '#2a6a3a'); R(c, 15, 6, 3, 6, '#2a6a3a'); R(c, 0, 11, 3, 2, '#1d4a28'); R(c, 15, 11, 3, 2, '#1d4a28');
-    R(c, 5, 0, 8, 5, '#3fa84a'); R(c, 6, 2, 2, 2, '#1a1a1a'); R(c, 10, 2, 2, 2, '#1a1a1a'); R(c, 6, 2, 1, 1, '#d8ffd8'); R(c, 10, 2, 1, 1, '#d8ffd8');
-  });
-  SPR.drone = spriteSet(13, 9, 2, (c, f) => {
-    blob(c, 6, 5, 6, 3, '#8a8a96'); R(c, 2, 4, 9, 2, '#c8c8d4');
-    R(c, 4, 1, 5, 3, '#9fdcef'); R(c, 5, 2, 2, 1, '#ffffff');
-    R(c, 6, 7, 1, 1, f ? '#ff4040' : '#7a1010'); R(c, 1, 5, 1, 1, f ? '#5ef05e' : '#2a8a3a'); R(c, 11, 5, 1, 1, f ? '#2a8a3a' : '#5ef05e');
-  });
-  SPR.hunter = spriteSet(20, 24, 2, (c, f) => {
-    R(c, 5, 18, 3, 6 - f, '#2a2a3a'); R(c, 12, 18 + f, 3, 6 - f, '#2a2a3a');
-    R(c, 3, 8, 14, 10, '#4a3a6a'); R(c, 3, 8, 14, 2, '#5f4a86'); R(c, 7, 11, 6, 4, '#8a5ab8'); R(c, 9, 12, 2, 2, '#5ef05e');
-    R(c, 0, 9, 3, 8, '#4a3a6a'); R(c, 17, 9, 3, 5, '#4a3a6a'); R(c, 17, 13, 3, 6, '#c8c8d4'); R(c, 16, 18, 5, 2, '#8a8a96'); // forchettone
-    R(c, 17, 20, 1, 3, '#c8c8d4'); R(c, 19, 20, 1, 3, '#c8c8d4');
-    R(c, 6, 0, 8, 8, '#3fa84a'); R(c, 5, 3, 10, 3, '#3fa84a');
-    R(c, 6, 3, 3, 2, '#e8303f'); R(c, 11, 3, 3, 2, '#e8303f'); R(c, 7, 3, 1, 1, '#ffffff'); R(c, 12, 3, 1, 1, '#ffffff');
-    R(c, 8, 6, 4, 1, '#1a1a28');
-  });
-  SPR.gnamzor = spriteSet(34, 38, 2, (c, f) => {
-    R(c, 9, 29, 6, 9 - f, '#2a6a3a'); R(c, 19, 29, 6, 8 + f, '#2a6a3a'); R(c, 8, 37 - f, 8, 2, '#1d4a28'); R(c, 18, 36 + f, 8, 2, '#1d4a28');
-    R(c, 5, 12, 24, 17, '#8a5ab8'); R(c, 5, 12, 24, 3, '#a87ad0'); R(c, 12, 16, 10, 10, '#5a3a8a'); // mantello imperiale
-    R(c, 14, 18, 6, 6, '#ffd84a'); R(c, 16, 20, 2, 2, '#1a1a28'); // fibbia
-    R(c, 1, 13, 4, 10, '#3fa84a'); R(c, 29, 13, 4, 10, '#3fa84a'); R(c, 1, 22, 4, 3, '#2a8a3a'); R(c, 29, 22, 4, 3, '#2a8a3a');
-    R(c, 8, 1, 18, 12, '#3fa84a'); R(c, 6, 4, 22, 5, '#3fa84a');
-    R(c, 9, 5, 4, 3, '#1a1a1a'); R(c, 15, 5, 4, 3, '#1a1a1a'); R(c, 21, 5, 4, 3, '#1a1a1a'); // tre occhi
-    R(c, 10, 6, 1, 1, '#ff4040'); R(c, 16, 6, 1, 1, '#ff4040'); R(c, 22, 6, 1, 1, '#ff4040');
-    R(c, 12, 10, 10, 2, '#1a1a28'); R(c, 13, 11, 2, 2, '#ffffff'); R(c, 19, 11, 2, 2, '#ffffff'); // zanne
-    R(c, 10, 0, 3, 2, '#ffd84a'); R(c, 15, -1 + 1, 4, 2, '#ffd84a'); R(c, 21, 0, 3, 2, '#ffd84a'); R(c, 16, 0, 2, 1, '#fff6b0'); // corona
-  });
   // --- NEMICI: KARAGUASHI -------------------------------------------------------
-  SPR.aiutocuoco = spriteSet(13, 16, 2, (c, f) => {
-    R(c, 3, 12, 2, 4 - f, '#44444e'); R(c, 7, 12 + f, 2, 4 - f, '#44444e');
-    R(c, 2, 6, 8, 7, '#f4f4fa'); R(c, 2, 6, 8, 1, '#ffffff'); R(c, 5, 8, 2, 4, '#c8c8d4'); R(c, 3, 7, 1, 1, '#c8c8d4'); R(c, 8, 7, 1, 1, '#c8c8d4');
-    R(c, 10, 6, 3, 2, '#8a6a4a'); R(c, 12, 3, 1, 4, '#8a6a4a'); R(c, 11, 2, 3, 2, '#c8c8d4'); // mestolo alzato
-    R(c, 3, 2, 6, 4, '#f1c27d'); R(c, 4, 3, 1, 1, '#1a1a1a'); R(c, 7, 3, 1, 1, '#1a1a1a'); R(c, 5, 5, 2, 1, '#7a1e1e');
-    R(c, 3, 0, 6, 2, '#ffffff'); R(c, 2, 1, 8, 1, '#e8e8f0');
-  });
   SPR.coltello = spriteSet(9, 15, 2, (c, f) => {
     R(c, 3, 0, 3, 9, '#c8c8d4'); R(c, 3, 0, 1, 9, '#ffffff'); R(c, 5, 1, 1, 8, '#9a9aa6');
     R(c, 2, 9, 5, 2, '#5a5a66'); R(c, 3, 11, 3, 4 - f, '#8a6a4a'); R(c, 3, 11, 1, 4 - f, '#a87642');
@@ -1238,25 +2184,13 @@ function buildSprites() {
     R(c, 7, 4, 10, 7, '#f1c27d'); R(c, 8, 6, 2, 2, '#1a1a1a'); R(c, 13, 6, 2, 2, '#1a1a1a'); R(c, 9, 9, 6, 1, '#7a4a2a'); R(c, 8, 8, 8, 1, '#5a3a1e');
     R(c, 6, 0, 12, 4, '#ffffff'); R(c, 5, 3, 14, 1, '#e8e8f0');
   });
-  SPR.chef = spriteSet(36, 42, 2, (c, f) => {
-    R(c, 10, 32, 6, 10 - f, '#2a2a34'); R(c, 20, 32, 6, 9 + f, '#2a2a34'); R(c, 9, 41 - f, 8, 1, '#15151c'); R(c, 19, 40 + f, 8, 1, '#15151c');
-    R(c, 6, 16, 24, 16, '#f4f4fa'); R(c, 6, 16, 24, 2, '#ffffff'); R(c, 17, 18, 2, 12, '#c8c8d4');
-    R(c, 10, 19, 3, 2, '#2a2a34'); R(c, 23, 19, 3, 2, '#2a2a34'); R(c, 6, 28, 24, 2, '#d62828');
-    R(c, 1, 17, 5, 9, '#f4f4fa'); R(c, 30, 15, 5, 8, '#f4f4fa'); R(c, 1, 25, 4, 3, '#f1c27d');
-    R(c, 30, 22, 5, 3, '#f1c27d'); R(c, 31, 12, 4, 10, '#c8c8d4'); R(c, 31, 12, 2, 10, '#ffffff'); R(c, 30, 21, 6, 2, '#5a5a66'); // mannaia gigante
-    R(c, 10, 5, 16, 11, '#f1c27d');
-    R(c, 11, 8, 4, 2, '#1a1a1a'); R(c, 20, 8, 4, 2, '#1a1a1a'); R(c, 12, 8, 1, 1, '#ff4040'); R(c, 21, 8, 1, 1, '#ff4040');
-    R(c, 10, 7, 5, 1, '#2a2a34'); R(c, 20, 7, 5, 1, '#2a2a34');
-    R(c, 13, 12, 9, 2, '#3a2a1e'); R(c, 12, 13, 11, 1, '#2a1a10'); // baffoni
-    R(c, 14, 15, 7, 1, '#7a1e1e');
-    R(c, 11, 0, 14, 5, '#ffffff'); R(c, 10, 2, 16, 2, '#ffffff'); R(c, 9, 4, 18, 2, '#e8e8f0'); // cappellone da chef
-  });
   // Sagome nere per la schermata del titolo
   SPR.sil = {};
-  for (const k of ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'capocameriere', 'maitre', 'cervo', 'lupo', 'orso', 'lupoalfa', 'grandorso', 'serpente', 'calamaro', 'pollo', 'gallo', 'tako', 'scout', 'alienlaser', 'pesante', 'drone', 'hunter', 'gnamzor', 'aiutocuoco', 'coltello', 'piatto', 'souschef', 'chef']) SPR.sil[k] = silhouette(SPR[k].fr[0][0], '#0a0a16');
+  for (const k of ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'capocameriere', 'maitre', 'cervo', 'lupo', 'orso', 'lupoalfa', 'grandorso', 'serpente', 'calamaro', 'pollo', 'gallo', 'tako', 'scout', 'alienlaser', 'pesante', 'drone', 'hunter', 'gnamzor', 'aiutocuoco', 'coltello', 'piatto', 'souschef', 'chef']) SPR.sil[k] = null;      // le sagome si fanno in buildRpSprites, a sprite pronti
 
   // --- PROIETTILI ----------------------------------------------------------
-  PSP.soy = [itemSprite(5, 5, c => { R(c, 1, 0, 3, 5, '#b8702e'); R(c, 0, 1, 5, 3, '#b8702e'); R(c, 1, 1, 2, 1, '#f6c98a'); R(c, 3, 3, 1, 1, '#7a4a1e'); })];
+  PSP.soy = [itemSprite(5, 5, c => { R(c, 1, 0, 3, 5, '#5a3418'); R(c, 0, 1, 5, 3, '#5a3418'); R(c, 1, 1, 2, 1, '#8a5a30'); R(c, 3, 3, 1, 1, '#3b2314'); })];
+  PSP.soy[0].a = fx16(mk(5, 5, c => { R(c, 1, 0, 3, 5, '#5a3418'); R(c, 0, 1, 5, 3, '#5a3418'); R(c, 1, 1, 2, 1, '#8a5a30'); R(c, 3, 3, 1, 1, '#3b2314'); }), 0xf6e8c8);
   PSP.wasabi = [itemSprite(9, 9, c => { blob(c, 4, 4, 4, 4, '#3fbf3f'); blob(c, 3, 3, 2, 2, '#9ef29e'); R(c, 3, 4, 1, 1, '#0a3a0a'); R(c, 5, 4, 1, 1, '#0a3a0a'); R(c, 4, 6, 1, 1, '#0a3a0a'); })];
   PSP.plate = [0, 1].map(f => itemSprite(9, 9, c => { blob(c, 4, 4, 4, 4, '#d62828'); blob(c, 4, 4, 3, 3, '#ffffff'); R(c, 3, 3, 3, 3, f ? '#ff4040' : '#dcdce6'); }));
   PSP.chop = [0, 1].map(f => itemSprite(9, 9, c => {
@@ -1416,6 +2350,7 @@ function buildExtraSprites() {
 
 // --- GIRI, il nigiri ribelle (disegnato direttamente: è un solo sprite) -----
 function drawGiri(c, x, y, o) {
+  if (c !== FXR) { heroFx(c, drawGiri, x, y, o); return; }
   const f = o.fx !== undefined ? { x: o.fx, y: o.fy } : { x: 0, y: 1 };
   const hop = o.moving ? Math.round(Math.abs(Math.sin(o.anim * 14)) * 2) : 0;
   const so = (!o.moving && !o.dash && Math.sin(o.anim * 2.5) > 0.6) ? 1 : 0;
@@ -1445,6 +2380,7 @@ function drawGiri(c, x, y, o) {
 // Onigiri, il vecchio saggio (palla di riso triangolare con alga, sopracciglia bianche e bastone)
 // o (opzionale) aggiunge gli stati di gioco: fx/fy direzione, hurt, dead, dash, moving
 function drawOnigiri(c, x, y, anim, talk, o) {
+  if (c !== FXR) { heroFx(c, drawOnigiri, x, y, anim, talk, o); return; }
   o = o || {};
   const flip = o.fx !== undefined && o.fx < -0.15 ? -1 : 1;
   c.save(); c.translate(x, y);
@@ -1468,6 +2404,7 @@ function drawOnigiri(c, x, y, anim, talk, o) {
 // Maki, il rotolino nervoso: cilindro di alga nori visto di fronte, riso e ripieno
 // sopra, occhioni che tremano. Stessa interfaccia di stati di drawGiri.
 function drawMaki(c, x, y, o) {
+  if (c !== FXR) { heroFx(c, drawMaki, x, y, o); return; }
   o = o || {};
   const tremble = o.dead ? 0 : Math.round(Math.sin((o.anim || 0) * 24) * 0.8);
   const hop = o.moving ? Math.round(Math.abs(Math.sin(o.anim * 16)) * 2) : 0;
@@ -1497,6 +2434,7 @@ function drawMaki(c, x, y, o) {
 }
 // Tempura, il gambero fritto esagitato: pastella dorata irregolare, coda rossa che spunta
 function drawTempura(c, x, y, o) {
+  if (c !== FXR) { heroFx(c, drawTempura, x, y, o); return; }
   o = o || {};
   const jit = o.dead ? 0 : Math.round(Math.sin((o.anim || 0) * 21) * 0.8);
   const hop = o.moving ? Math.round(Math.abs(Math.sin(o.anim * 15)) * 2) : 0;
@@ -1667,7 +2605,7 @@ function initPools() {
   for (let i = 0; i < CFG.maxEnemies; i++) E.push({
     alive: false, uid: 0, type: '', def: null, spr: null, x: 0, y: 0, hp: 0, maxhp: 0, spd: 0, dmg: 0, r: 4, t: 0, st: 0, stT: 0,
     dx: 0, dy: 0, flash: 0, kx: 0, ky: 0, kb: 0, conf: 0, confT: 0, touch: 0, fire: 0, orbT: -9, face: 0, anim: 0, ang: 0, dir: 1,
-    cd: 0, mini: false, boss: false, phase: 1, fly: false, noSep: false, alt: 0, atk: 0, name: '', life: 0, kbRes: 1, combo: 0, foot: 0, sl: 0, slT: 0,
+    cd: 0, mini: false, boss: false, phase: 1, fly: false, noSep: false, alt: 0, atk: 0, name: '', life: 0, kbRes: 1, combo: 0, foot: 0, sl: 0, slT: 0, slO: 0,
   });
   for (let i = 0; i < CFG.maxProj; i++) PR.push({ alive: false, kind: 0, fr: true, x: 0, y: 0, vx: 0, vy: 0, r: 2, dmg: 1, pierce: 0, life: 1, slot: 0, tx: 0, ty: 0, t: 0, depth: 0, h: new Int32Array(4), hn: 0 });
   for (let i = 0; i < CFG.maxGems; i++) GEM.push({ alive: false, x: 0, y: 0, v: 1, born: 0, mag: false, tier: 0 });
@@ -1742,7 +2680,7 @@ function gRect(m, x0, y0, w, h, ch) { for (let y = 0; y < h; y++) for (let x = 0
 // codice del tile sotto un punto del mondo (ostacoli, schizzi d'acqua sotto i piedi)
 function groundAt(x, y) { const m = GMAP[run.stage]; return m ? m[gI(Math.floor(x / 16), Math.floor(y / 16))] : 0; }
 const T_ROAD = 61, T_WALK = 45, T_PAVE = 112, T_GRASS = 103, T_TALL = 102, T_DIRT = 46, T_PADDY = 114, T_SAND = 97, T_ASH = 118,
-  T_TEMPLE = 113, T_WOOD = 111, T_KITCH = 107, T_CARPET = 67, T_TATAMI = 116, T_PARK = 80, T_COURT = 99, T_RUBBLE = 120;
+  T_TEMPLE = 113, T_WOOD = 111, T_KITCH = 107, T_PARK = 80, T_COURT = 99, T_RUBBLE = 120;
 // disegna "a giro": ciò che esce da un bordo rientra da quello opposto
 function gWrap(c, fn) {
   for (let dy = -GS; dy <= GS; dy += GS) for (let dx = -GS; dx <= GS; dx += GS) { c.save(); c.translate(dx, dy); fn(c); c.restore(); }
@@ -1757,15 +2695,10 @@ const TP = {
     for (let i = 0; i < 4; i++) c.fillRect(px + hpx(tx * 5 + i, ty + 1, 15), py + hpx(tx + 1, ty * 5 + i, 15), 1, 1);
     if (inv && hash2(tx * 3 + 1, ty * 5 + 2) > 0.92) R(c, px + 3 + hpx(tx, ty, 8), py + 4 + hpx(ty, tx, 8), 3, 2, '#3fbf3f');   // melma aliena
   },
-  '-': (c, px, py, tx, ty, m, inv) => {             // marciapiede, con cordolo chiaro verso la strada
+  '-': (c, px, py, tx, ty, m, inv) => {             // marciapiede
     R(c, px, py, 16, 16, inv ? '#50505e' : '#8e8e9c');
     R(c, px, py + 15, 16, 1, inv ? '#404050' : '#777788'); R(c, px + 15, py, 1, 16, inv ? '#404050' : '#777788');
     R(c, px, py, 15, 1, inv ? '#5c5c6c' : '#9c9caa');
-    const cb = inv ? '#6a6a78' : '#b4b4c2';
-    if (gIs(m, tx, ty + 1, '=')) R(c, px, py + 14, 16, 2, cb);
-    if (gIs(m, tx, ty - 1, '=')) R(c, px, py, 16, 2, cb);
-    if (gIs(m, tx + 1, ty, '=')) R(c, px + 14, py, 2, 16, cb);
-    if (gIs(m, tx - 1, ty, '=')) R(c, px, py, 2, 16, cb);
     if (inv) { const k = hash2(tx * 7 + 3, ty * 3 + 1); if (k > 0.9) { const qx = px + 3 + hpx(tx, ty + 5, 7), qy = py + 3 + hpx(ty, tx + 5, 5); R(c, qx, qy, 1, 4, '#2e2e3a'); R(c, qx + (k > 0.95 ? 1 : -2), qy + 3, 3, 1, '#2e2e3a'); } }
   },
   'p': (c, px, py, tx, ty, m, inv) => {             // lastricato della piazza
@@ -1780,8 +2713,6 @@ const TP = {
     for (let i = 0; i < 4; i++) c.fillRect(px + hpx(tx * 7 + i, ty, 14), py + hpx(tx, ty * 7 + i, 15), 2, 1);
     c.fillStyle = inv ? '#356a38' : '#56a651';
     for (let i = 0; i < 2; i++) c.fillRect(px + hpx(tx * 11 + i, ty + 3, 15), py + hpx(tx + 3, ty * 11 + i, 15), 1, 1);
-    const fl = hash2(tx * 17 + 2, ty * 19 + 7);     // qualche fiorellino
-    if (!inv && fl > 0.9) { const fx = px + 3 + hpx(tx, ty + 9, 9), fy = py + 3 + hpx(tx + 9, ty, 9); R(c, fx, fy, 2, 2, fl > 0.95 ? '#ffd84a' : '#f2f2f8'); R(c, fx, fy, 1, 1, '#ffffff'); }
   },
   'f': (c, px, py, tx, ty, m, inv) => {             // erba alta
     R(c, px, py, 16, 16, inv ? '#28502a' : '#3f8a3c');
@@ -1792,26 +2723,24 @@ const TP = {
     if (!inv && hash2(tx * 17, ty * 19) > 0.8) R(c, px + 1 + hpx(tx, ty + 7, 13), py + 2 + hpx(tx + 7, ty, 6), 1, 1, '#ffd84a');
   },
   '.': (c, px, py, tx, ty) => {                     // terra battuta (argini e sentieri)
-    R(c, px, py, 16, 16, '#6b5d48');
-    c.fillStyle = '#5b4e3c';
-    for (let i = 0; i < 4; i++) c.fillRect(px + hpx(tx * 3 + i, ty, 15), py + hpx(tx, ty * 3 + i, 15), 2, 1);
-    c.fillStyle = '#7d6e56';
-    for (let i = 0; i < 2; i++) c.fillRect(px + hpx(tx * 13 + i, ty + 5, 15), py + hpx(tx + 5, ty * 13 + i, 15), 1, 1);
-    if (hash2(tx * 7 + 9, ty * 5 + 3) > 0.88) R(c, px + 3 + hpx(tx, ty + 4, 9), py + 4 + hpx(tx + 4, ty, 9), 2, 2, '#8a7d6a');   // sassolino
+    R(c, px, py, 16, 16, '#5b5349');
+    c.fillStyle = '#4f483f';
+    for (let i = 0; i < 3; i++) c.fillRect(px + hpx(tx * 3 + i, ty, 15), py + hpx(tx, ty * 3 + i, 15), 1, 1);
   },
-  'r': (c, px, py, tx, ty, m) => {                  // risaia allagata: germogli di riso in file sfalsate, argine dove confina con altro
-    R(c, px, py, 16, 16, '#4f8a80');
-    c.fillStyle = '#62a094';
+  'r': (c, px, py, tx, ty, m) => {                  // risaia allagata: germogli di riso in file, argine di terra dove confina con altro
+    R(c, px, py, 16, 16, '#5f8f7a');
+    c.fillStyle = '#7fb09a';
     for (let i = 0; i < 2; i++) c.fillRect(px + hpx(tx * 3 + i, ty + 5, 12), py + hpx(tx + 5, ty * 3 + i, 14), 3, 1);
-    for (let k = 0; k < 4; k++) {
-      const sx = px + (k < 2 ? 3 + k * 8 : 7 + (k - 2) * 8), sy = py + (k < 2 ? 4 : 11), tall = hash2(tx * 3 + k, ty * 3 + k) > 0.5 ? 1 : 0;
-      R(c, sx, sy - tall, 1, 3 + tall, '#3f9a48'); R(c, sx + (k & 1 ? -1 : 1), sy - tall, 1, 1, '#7fd06a');
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
+      const sx = px + 2 + i * 5, sy = py + 2 + j * 5, tall = hash2(tx * 3 + i, ty * 3 + j) > 0.5 ? 1 : 0;
+      R(c, sx + 1, sy - tall, 1, 3 + tall, '#4ea33f');
+      c.fillStyle = '#86e06b'; c.fillRect(sx, sy + 1 - tall, 1, 1); c.fillRect(sx + 2, sy - tall, 1, 1);
     }
-    const up = !gIs(m, tx, ty - 1, 'r'), dn = !gIs(m, tx, ty + 1, 'r'), lf = !gIs(m, tx - 1, ty, 'r'), rt = !gIs(m, tx + 1, ty, 'r');
-    if (up) { R(c, px, py, 16, 2, '#8b6d3a'); R(c, px, py + 2, 16, 1, '#3f7068'); }    // sotto l'argine a nord l'acqua è in ombra
-    if (dn) { R(c, px, py + 14, 16, 2, '#8b6d3a'); R(c, px, py + 14, 16, 1, '#a88a52'); }
-    if (lf) { R(c, px, py, 2, 16, '#8b6d3a'); }
-    if (rt) { R(c, px + 14, py, 2, 16, '#8b6d3a'); R(c, px + 14, py, 1, 16, '#a88a52'); }
+    c.fillStyle = '#8b6d3a';
+    if (!gIs(m, tx, ty - 1, 'r')) c.fillRect(px, py, 16, 1);
+    if (!gIs(m, tx, ty + 1, 'r')) c.fillRect(px, py + 15, 16, 1);
+    if (!gIs(m, tx - 1, ty, 'r')) c.fillRect(px, py, 1, 16);
+    if (!gIs(m, tx + 1, ty, 'r')) c.fillRect(px + 15, py, 1, 16);
   },
   'a': (c, px, py, tx, ty) => {                     // sabbia della spiaggia (con qualche conchiglia)
     R(c, px, py, 16, 16, '#e9d8a6');
@@ -1825,7 +2754,7 @@ const TP = {
     c.fillStyle = '#3a3238';
     for (let i = 0; i < 3; i++) c.fillRect(px + hpx(tx * 5 + i, ty, 13), py + hpx(tx, ty * 5 + i, 15), 3, 1);
     R(c, px + hpx(tx * 9, ty * 3, 14), py + hpx(tx * 3, ty * 9, 14), 2, 1, '#5a5058');
-    if (hash2(tx * 23 + 5, ty * 29 + 7) > 0.9) R(c, px + 3 + hpx(tx, ty + 4, 10), py + 3 + hpx(tx + 4, ty, 10), 1, 1, '#ff7a1a');
+    if (hash2(tx * 23 + 5, ty * 29 + 7) > 0.92) R(c, px + 3 + hpx(tx, ty + 4, 10), py + 3 + hpx(tx + 4, ty, 10), 1, 1, '#ff7a1a');
   },
   'q': (c, px, py, tx, ty) => {                     // pavimento del tempio: lastre di pietra con muschio
     R(c, px, py, 16, 16, '#8a8a9a');
@@ -1846,23 +2775,6 @@ const TP = {
     c.fillStyle = '#a2a2ac'; c.fillRect(px, py + 15, 16, 1); c.fillRect(px + 15, py, 1, 16);
     if (hash2(tx * 9 + 1, ty * 7 + 4) > 0.955) { blob(c, px + 8, py + 9, 3, 2, '#9a8a7a'); R(c, px + 7, py + 8, 2, 1, '#b8a898'); }   // macchia di salsa
   },
-  'C': (c, px, py, tx, ty, m) => {                  // tappeto rosso con bordo dorato
-    R(c, px, py, 16, 16, '#8a1818');
-    R(c, px + 2 + ((tx + ty) & 1) * 8, py + 7, 4, 2, '#a82828');
-    if (((tx * 3 + ty * 5) & 3) === 0) { R(c, px + 6, py + 5, 4, 6, '#a82828'); R(c, px + 7, py + 7, 2, 2, '#ffd84a'); }
-    if (!gIs(m, tx, ty - 1, 'C')) { R(c, px, py, 16, 2, '#ffd84a'); R(c, px, py + 3, 16, 1, '#a82828'); }
-    if (!gIs(m, tx, ty + 1, 'C')) { R(c, px, py + 14, 16, 2, '#ffd84a'); R(c, px, py + 12, 16, 1, '#6a1010'); }
-    if (!gIs(m, tx - 1, ty, 'C')) { R(c, px, py, 2, 16, '#ffd84a'); R(c, px + 3, py, 1, 16, '#a82828'); }
-    if (!gIs(m, tx + 1, ty, 'C')) { R(c, px + 14, py, 2, 16, '#ffd84a'); R(c, px + 12, py, 1, 16, '#6a1010'); }
-  },
-  't': (c, px, py, tx, ty) => {                     // tatami: stuoie da 2 tile, a file sfalsate
-    R(c, px, py, 16, 16, '#b9b274');
-    c.fillStyle = '#a8a064';
-    for (let i = 1; i < 16; i += 3) c.fillRect(px, py + i, 16, 1);
-    c.fillStyle = '#c8c288'; c.fillRect(px + 3 + hpx(tx, ty, 9), py + 5, 3, 1); c.fillRect(px + 2 + hpx(ty, tx, 9), py + 11, 3, 1);
-    R(c, px, py, 16, 1, '#3a5a34'); R(c, px, py + 15, 16, 1, '#2e4a2a');
-    if (((tx + (ty & 1)) & 1) === 0) R(c, px, py, 1, 16, '#3a5a34'); else R(c, px + 15, py, 1, 16, '#2e4a2a');
-  },
   'P': (c, px, py, tx, ty, m, inv) => {             // parcheggio
     R(c, px, py, 16, 16, inv ? '#26262f' : '#44444f');
     c.fillStyle = inv ? '#2e2e38' : '#4c4c58';
@@ -1881,17 +2793,63 @@ const TP = {
     c.fillStyle = '#15151c'; c.fillRect(px + 6, py + 11, 1, 3); c.fillRect(px + 7, py + 14, 3, 1); c.fillRect(px + 12, py + 2, 2, 1);
   },
 };
+// Rifinitura "16 bit" del terreno, con le stesse regole di Rice Power 2.0:
+//  - trama dei terreni naturali (ciuffi d'erba, sassolini, increspature della sabbia);
+//  - bordi irregolari: il terreno con priorità più alta sborda sul vicino, con un filo d'ombra;
+//  - cordolo: il marciapiede è più alto della strada.
+const NAT16 = { g: 5, f: 5, a: 4, '.': 3, v: 3 }, TEX16 = { g: 1, '.': 2, v: 2, a: 3 };
+const GCOL16 = { g: '#3f8a3c', f: '#3f8a3c', a: '#e9d8a6', '.': '#5b5349', v: '#4a4046' };
+function gPost16(c, m, inv) {
+  const chAt = (x, y) => String.fromCharCode(m[gI(x, y)]), colOf = ch => (inv && (ch === 'g' || ch === 'f')) ? '#28502a' : GCOL16[ch];
+  for (let ty = 0; ty < GT; ty++) for (let tx = 0; tx < GT; tx++) {
+    const ch = chAt(tx, ty), px = tx * 16, py = ty * 16, tk = TEX16[ch];
+    if (tk) {
+      const col = colOf(ch), dk = mixHex(col, '#1e1736', 0.2), lt = mixHex(col, '#fff6dc', 0.17);
+      for (let i = 0; i < 3; i++) {
+        if (hash2(tx + i * 31, ty * 9 + 7) < 0.45) continue;
+        const hx = (hash2(tx * 5 + i * 17, ty * 3 + 11) * 12) | 0, hy = (hash2(tx * 7 + 13, ty * 5 + i * 29) * 11) | 0;
+        if (tk === 1) { c.fillStyle = dk; c.fillRect(px + hx, py + hy + 1, 1, 2); c.fillRect(px + hx + 2, py + hy + 1, 1, 2); c.fillStyle = lt; c.fillRect(px + hx + 1, py + hy, 1, 2); }
+        else if (tk === 2) { c.fillStyle = lt; c.fillRect(px + hx, py + hy, 2, 1); c.fillStyle = dk; c.fillRect(px + hx, py + hy + 1, 3, 1); }
+        else { c.fillStyle = dk; c.fillRect(px + hx, py + hy, 4, 1); c.fillStyle = lt; c.fillRect(px + hx + 1, py + hy + 1, 3, 1); }
+      }
+    }
+    const pr = NAT16[ch] || 0;
+    for (let d = 0; d < 4; d++) {
+      const nx = tx + (d === 1 ? 1 : d === 3 ? -1 : 0), ny = ty + (d === 0 ? -1 : d === 2 ? 1 : 0), nch = chAt(nx, ny);
+      if ((NAT16[nch] || 0) <= pr) continue;
+      const col = colOf(nch), dk = tDark(col);
+      for (let i = 0; i < 16; i += 2) {
+        const dep = 1 + ((hash2(tx * 16 + i + d * 7, ty * 16 + d * 3) * 3) | 0);
+        c.fillStyle = col;
+        if (d === 0) c.fillRect(px + i, py, 2, dep); else if (d === 2) c.fillRect(px + i, py + 16 - dep, 2, dep);
+        else if (d === 3) c.fillRect(px, py + i, dep, 2); else c.fillRect(px + 16 - dep, py + i, dep, 2);
+        c.fillStyle = dk;
+        if (d === 0) c.fillRect(px + i, py + dep, 2, 1); else if (d === 2) c.fillRect(px + i, py + 15 - dep, 2, 1);
+        else if (d === 3) c.fillRect(px + dep, py + i, 1, 2); else c.fillRect(px + 15 - dep, py + i, 1, 2);
+      }
+    }
+    if (ch === '-') for (let d = 0; d < 4; d++) {
+      const nch = chAt(tx + (d === 1 ? 1 : d === 3 ? -1 : 0), ty + (d === 0 ? -1 : d === 2 ? 1 : 0));
+      if (nch !== '=' && nch !== 'x' && nch !== 'P') continue;
+      c.fillStyle = 'rgba(10,6,24,0.42)';
+      if (d === 0) c.fillRect(px, py, 16, 1); else if (d === 2) c.fillRect(px, py + 15, 16, 1); else if (d === 3) c.fillRect(px, py, 1, 16); else c.fillRect(px + 15, py, 1, 16);
+      c.fillStyle = 'rgba(255,255,255,0.16)';
+      if (d === 0) c.fillRect(px, py + 1, 16, 1); else if (d === 2) c.fillRect(px, py + 14, 16, 1); else if (d === 3) c.fillRect(px + 1, py, 1, 16); else c.fillRect(px + 14, py, 1, 16);
+    }
+  }
+}
 function gPaint(m, inv) {
   return mk(GS, GS, c => {
     for (let ty = 0; ty < GT; ty++) for (let tx = 0; tx < GT; tx++) {
       const ch = String.fromCharCode(m[ty * GT + tx]);
       (TP[ch] || TP['p'])(c, tx * 16, ty * 16, tx, ty, m, inv);
     }
+    gPost16(c, m, inv);
   });
 }
 function buildGround() {
   const b = [buildGroundCity, buildGroundRisaia, buildGroundVulcano, buildGroundInvasa, buildGroundKaraguashi];
-  for (let i = 0; i < 5; i++) b[i](i);
+  for (let i = 0; i < 5; i++) { b[i](i); tint16(GROUND[i], TINT16[i]); }
 }
 
 // --- CITTÀ (e città invasa): strade a griglia ogni 256 px, quattro isolati diversi ---
@@ -2019,30 +2977,10 @@ function buildGroundRisaia(si) {
   GMAP[si] = m;
   GROUND[si] = mk(GS, GS, c => {
     c.drawImage(gPaint(m, false), 0, 0);
-    // angoli dei ciuffi d'erba smussati, dove confinano con la terra su due lati
-    const dirt = (x, y) => m[gI(x, y)] === T_DIRT, dc = '#6b5d48';
-    for (let ty = 0; ty < GT; ty++) for (let tx = 0; tx < GT; tx++) {
-      const k = m[gI(tx, ty)];
-      if (k !== T_GRASS && k !== T_TALL) continue;
-      const px = tx * 16, py = ty * 16, u = dirt(tx, ty - 1), d = dirt(tx, ty + 1), l = dirt(tx - 1, ty), r = dirt(tx + 1, ty);
-      if (u && l) { R(c, px, py, 3, 1, dc); R(c, px, py + 1, 2, 1, dc); R(c, px, py + 2, 1, 1, dc); }
-      if (u && r) { R(c, px + 13, py, 3, 1, dc); R(c, px + 14, py + 1, 2, 1, dc); R(c, px + 15, py + 2, 1, 1, dc); }
-      if (d && l) { R(c, px, py + 15, 3, 1, dc); R(c, px, py + 14, 2, 1, dc); R(c, px, py + 13, 1, 1, dc); }
-      if (d && r) { R(c, px + 13, py + 15, 3, 1, dc); R(c, px + 14, py + 14, 2, 1, dc); R(c, px + 15, py + 13, 1, 1, dc); }
-    }
-    // bordo d'erba che sconfina sulla terra, per ammorbidire i confini
-    for (let ty = 0; ty < GT; ty++) for (let tx = 0; tx < GT; tx++) {
-      if (m[gI(tx, ty)] !== T_DIRT) continue;
-      const px = tx * 16, py = ty * 16, gr = (x, y) => { const k = m[gI(x, y)]; return k === T_GRASS || k === T_TALL; };
-      if (gr(tx, ty - 1)) for (let i = 0; i < 16; i += 2) R(c, px + i, py, 1 + hpx(tx * 16 + i, ty, 2), 1 + hpx(tx, ty * 16 + i, 2), '#3f8a3c');
-      if (gr(tx, ty + 1)) for (let i = 0; i < 16; i += 2) { const h = 1 + hpx(tx * 16 + i, ty + 5, 2); R(c, px + i, py + 16 - h, 1 + hpx(tx + 5, ty * 16 + i, 2), h, '#3f8a3c'); }
-      if (gr(tx - 1, ty)) for (let i = 0; i < 16; i += 2) R(c, px, py + i, 1 + hpx(tx * 16 + i, ty + 9, 2), 1, '#3f8a3c');
-      if (gr(tx + 1, ty)) for (let i = 0; i < 16; i += 2) { const w = 1 + hpx(tx + 9, ty * 16 + i, 2); R(c, px + 16 - w, py + i, w, 1, '#3f8a3c'); }
-    }
     // riflessi di luce sull'acqua dei campi
-    for (let i = 0; i < 46; i++) { const x = hpx(i, 211, GS), y = hpx(223, i, GS); if (m[gI(x >> 4, y >> 4)] === T_PADDY && m[gI((x + 5) >> 4, y >> 4)] === T_PADDY) { R(c, x, y, 4, 1, '#8cc4b4'); R(c, x + 1, y + 1, 2, 1, '#b4e0d2'); } }
+    for (let i = 0; i < 46; i++) { const x = hpx(i, 211, GS), y = hpx(223, i, GS); if (m[gI(x >> 4, y >> 4)] === T_PADDY && m[gI((x + 5) >> 4, y >> 4)] === T_PADDY) { R(c, x, y, 4, 1, '#9cc8b6'); R(c, x + 1, y + 1, 2, 1, '#c4e6d8'); } }
     // impronte e solchi sul sentiero
-    for (let i = 0; i < 40; i++) { const x = hpx(i, 231, GS), y = hpx(239, i, GS); if (m[gI(x >> 4, y >> 4)] === T_DIRT) R(c, x, y, 3, 1, '#4f4434'); }
+    for (let i = 0; i < 40; i++) { const x = hpx(i, 231, GS), y = hpx(239, i, GS); if (m[gI(x >> 4, y >> 4)] === T_DIRT) R(c, x, y, 3, 1, '#46403a'); }
   });
 }
 
@@ -2100,30 +3038,22 @@ function buildGroundKaraguashi(si) {
   const m = gNew('o');
   gRect(m, 18, 2, 11, 11, 'k');                     // la cucina
   gRect(m, 2, 18, 11, 11, 'k');                     // il retro (verso i frigoriferi)
-  gRect(m, 19, 19, 10, 10, 't');                    // la saletta dei tatami
-  gRect(m, 0, 30, GT, 4, 'C'); gRect(m, 30, 0, 4, GT, 'C');     // le corsie di tappeto rosso (si incrociano alla partenza)
-  gRect(m, 14, 0, 2, GT, 'C'); gRect(m, 0, 14, GT, 2, 'C');     // e due passatoie più strette
+  gRect(m, 20, 20, 8, 8, 'k');                      // la dispensa
   GMAP[si] = m;
   GROUND[si] = mk(GS, GS, c => {
     c.drawImage(gPaint(m, false), 0, 0);
     // soglie in legno scuro tra una stanza e l'altra
     for (let ty = 0; ty < GT; ty++) for (let tx = 0; tx < GT; tx++) {
       const k = m[gI(tx, ty)], px = tx * 16, py = ty * 16;
-      if (k !== T_KITCH && k !== T_TATAMI) continue;
+      if (k !== T_KITCH) continue;
       if (m[gI(tx, ty - 1)] === T_WOOD) R(c, px, py, 16, 2, '#5a3a1e');
       if (m[gI(tx, ty + 1)] === T_WOOD) R(c, px, py + 14, 16, 2, '#5a3a1e');
       if (m[gI(tx - 1, ty)] === T_WOOD) R(c, px, py, 2, 16, '#5a3a1e');
       if (m[gI(tx + 1, ty)] === T_WOOD) R(c, px + 14, py, 2, 16, '#5a3a1e');
     }
     gWrap(c, c2 => {
-      // rosoni dorati dove le corsie si incrociano
-      for (const p of [[0, 0, 22], [240, 240, 12], [240, 0, 14], [0, 240, 14]]) {
-        blob(c2, p[0], p[1], p[2], p[2], '#a82828'); blob(c2, p[0], p[1], p[2] - 3, p[2] - 3, '#8a1818');
-        for (let a = 0; a < 8; a++) { const an = a / 8 * TAU; R(c2, Math.round(p[0] + Math.cos(an) * (p[2] - 6)) - 1, Math.round(p[1] + Math.sin(an) * (p[2] - 6)) - 1, 3, 3, '#ffd84a'); }
-        blob(c2, p[0], p[1], 4, 4, '#ffd84a'); blob(c2, p[0], p[1], 2, 2, '#fff6b0');
-      }
       // tombini di scolo della cucina, chicchi di riso e briciole sul parquet
-      for (const d of [[372, 116], [116, 372], [420, 60], [60, 420]]) { R(c2, d[0] - 4, d[1] - 4, 9, 9, '#8a8a96'); for (let i = 0; i < 4; i++) R(c2, d[0] - 3, d[1] - 3 + i * 2, 7, 1, '#3a3a44'); }
+      for (const d of [[372, 116], [116, 372], [420, 60], [60, 420], [384, 384]]) { R(c2, d[0] - 4, d[1] - 4, 9, 9, '#8a8a96'); for (let i = 0; i < 4; i++) R(c2, d[0] - 3, d[1] - 3 + i * 2, 7, 1, '#3a3a44'); }
       for (let i = 0; i < 60; i++) { const x = hpx(i, 121, GS), y = hpx(127, i, GS); if (m[gI(x >> 4, y >> 4)] === T_WOOD) R(c2, x, y, i % 4 ? 1 : 2, 1, i % 3 ? '#f1e4c8' : '#f7f3e8'); }
     });
   });
@@ -2237,6 +3167,7 @@ function drawHazards(c, ox, oy) {
     const x = HZ.x - ox, y = HZ.y - oy;    // HZ.x e HZ.y sono interi: il pericolo sta sulla griglia del terreno
     if (HZ.k === 0) {
       // pozza di lava: crosta e corpo fissi, cuore che pulsa, una bolla che sale
+      glow(c, x, y, Math.round(HZ.rx) + 9, '#ff5a14', 0.5);
       c.drawImage(HAZSP.lava, x - HAZSP.lava.hw, y - HAZSP.lava.hh);
       const pu = 0.5 + 0.5 * Math.sin(T * 4 + HZ.ph * 2);
       blobS(c, x - 1 + Math.sin(T * 0.9 + HZ.ph) * 2, y - 1, HZ.rx * 0.62 + pu, HZ.ry * 0.5 + pu * 0.6, '#ff5a2a');
@@ -2257,6 +3188,7 @@ function drawHazards(c, ox, oy) {
         c.globalAlpha = 1;
       }
       const em = HAZSP.emit[act ? 1 : 0], ex = hor ? L : 0, ey = hor ? 0 : L;
+      if (act) { glow(c, x - ex, y - ey - 3, 9, '#ff4fd8', 0.6); glow(c, x + ex, y + ey - 3, 9, '#ff4fd8', 0.6); }
       c.drawImage(em, x - ex - em.hw, y - ey - 7); c.drawImage(em, x + ex - em.hw, y + ey - 7);
     } else if (HZ.k === 3) {
       // lastra di ghiaccio del frigorifero
@@ -2304,11 +3236,13 @@ function landmark(cx, cy, lx, ly, o, k) {
 // Città: auto in corsia e negli stalli del parcheggio, arredo sui marciapiedi, alberi nel parco
 function obsCellCity(cx, cy, o) {
   if (landmark(cx, cy, 256, 256, o, 6)) return true;          // la fontana al centro del parco
+  if (cityBuilding(cx, cy, o, false)) return true;
   if (!obsSeed(cx, cy, 0, 0.25, 40)) return false;
   let px = _oc.x, py = _oc.y;
   const ht = _oc.t, lx = m256(px), ly = m256(py), inH = ly >= 96 && ly < 160, inV = lx >= 96 && lx < 160;
   o.v = Math.floor(ht * 6);
   if (inH && inV) return false;
+  if (inCityBuilding(px, py)) return false;
   if (inH) { if (lx >= 76 && lx < 180) return false; o.k = 0; return obFinish(o, px, py + (ht < 0.5 ? 112 : 144) - ly); }
   if (inV) { if (ly >= 76 && ly < 180) return false; o.k = 1; return obFinish(o, px + (ht < 0.5 ? 112 : 144) - lx, py); }
   const g = groundAt(px, py);
@@ -2351,10 +3285,12 @@ function obsCellVulcano(cx, cy, o) {
 // Città invasa: rottami in corsia, dischi volanti, macerie, sonde aliene
 function obsCellInvasa(cx, cy, o) {
   if (landmark(cx, cy, 256, 256, o, 31)) return true;         // un disco volante è atterrato in mezzo al parco
+  if (cityBuilding(cx, cy, o, true)) return true;
   if (!obsSeed(cx, cy, 198, 0.24, 42)) return false;
   const px = _oc.x, py = _oc.y, ht = _oc.t, lx = m256(px), ly = m256(py), inH = ly >= 96 && ly < 160, inV = lx >= 96 && lx < 160;
   o.v = Math.floor(ht * 4);
   if (inH && inV) return false;
+  if (inCityBuilding(px, py)) return false;
   if (inH) { if (lx >= 76 && lx < 180) return false; o.k = 30; return obFinish(o, px, py + (ht < 0.5 ? 112 : 144) - ly); }
   if (inV) { if (ly >= 76 && ly < 180) return false; o.k = 34; return obFinish(o, px + (ht < 0.5 ? 112 : 144) - lx, py); }
   const g = groundAt(px, py);
@@ -2368,14 +3304,14 @@ function obsCellKaraguashi(cx, cy, o) {
   if (!obsSeed(cx, cy, 258, 0.26, 42)) return false;
   const px = _oc.x, py = _oc.y, ht = _oc.t, g = groundAt(px, py);
   o.v = Math.floor(ht * 4);
-  if (g === T_CARPET) return false;
+  const lx = ((px % GS) + GS) % GS, ly = ((py % GS) + GS) % GS;
+  if (lx > 474 || lx < 38 || ly > 474 || ly < 38) return false;      // le due corsie che si incrociano alla partenza restano sgombre
   if (g === T_KITCH) o.k = ht < 0.4 ? 41 : ht < 0.72 ? 42 : 45;
-  else if (g === T_TATAMI) o.k = ht < 0.55 ? 40 : 43;
-  else o.k = ht < 0.5 ? 40 : ht < 0.72 ? 43 : ht < 0.88 ? 44 : 45;
+  else o.k = ht < 0.55 ? 40 : ht < 0.72 ? 43 : ht < 0.88 ? 44 : 45;
   return obFinish(o, px, py);
 }
 // Come resolveObs, ma per i nemici: se l'ostacolo sbarra la strada, il nemico scivola lungo il
-// bordo (dallo stesso lato per un po', così non tentenna) invece di restarci piantato contro.
+// bordo (sempre dallo stesso lato finché non l'ha aggirato, così non tentenna) invece di restarci piantato contro.
 // (ux, uy) = direzione in cui sta cercando di andare.
 function resolveObsE(e, r, ux, uy, dt) {
   const cx = Math.floor(e.x / OCELL), cy = Math.floor(e.y / OCELL);
@@ -2395,12 +3331,14 @@ function resolveObsE(e, r, ux, uy, dt) {
     const into = -(ux * px + uy * py);                // quanto la parete sbarra la strada (1 = di fronte)
     if (into > 0.3) {
       const tx = -py, ty = px;
-      if (e.slT <= 0) {
+      const id = OB.x * 7919 + OB.y;
+      if (e.slT <= 0 || e.slO !== id) {                // parete nuova: si sceglie da che parte aggirarla
+        e.slO = id;
         const s0 = ux * tx + uy * ty;
         // di fronte alla parete si va verso lo spigolo più vicino; altrimenti dalla parte in cui si stava già andando
         e.sl = Math.abs(s0) > 0.3 ? (s0 > 0 ? 1 : -1) : (((e.x - OB.x) * tx + (e.y - OB.y) * ty) >= 0 ? 1 : -1);
-        e.slT = 0.9;
       }
+      e.slT = 0.35;                                    // finché resta contro la parete continua dallo stesso lato (anche girato l'angolo)
       const sp = e.spd * into * dt;
       e.x += tx * e.sl * sp; e.y += ty * e.sl * sp;
     }
@@ -2564,17 +3502,20 @@ function buildWorldSprites() {
   });
   // rottame in verticale: lo stesso sprite ruotato di 90 gradi (rotazione esatta, pixel per pixel)
   OBSPR.wreckV = mk(15, 30, c => { c.translate(15, 0); c.rotate(Math.PI / 2); c.drawImage(OBSPR.wreck, 0, 0); });
-  buildObDefs(); buildHazardSprites();
+  buildRpObjects(); buildRpBuildings(); buildObDefs(); buildHazardSprites();
 }
 // Tabella degli ostacoli: sprite, scostamento rispetto al centro dell'ingombro (ax, ay), ingombro
 // a terra (w, h: solo la base, così dietro a un albero o a un lampione si passa), "piedi" per
 // l'ordine in profondità (base), ombra e alone di luce. soft = decorazione che si attraversa.
 const OBD = [];
 function obDef(k, img, ax, ay, w, h, base, shRx, shRy, opt) {
+  const tn = k < 10 ? TINT16[0] : k >= 20 && k < 30 ? TINT16[2] : k >= 30 && k < 40 ? TINT16[3] : null, f16 = im => tint16(im.fx ? im : fx16(im, -1), tn);
+  if (!(Array.isArray(img) ? img[0] : img).fx) { ax -= 1; ay -= 1; }
+  img = Array.isArray(img) ? img.map(f16) : f16(img);      // il contorno aggiunge 1 pixel per lato
   const multi = Array.isArray(img), i0 = multi ? img[0] : img;
   const d = { img: multi ? null : img, imgs: multi ? img : null, ax, ay, w, h, base, sw: i0.width, sh2: i0.height,
     solid: !(opt && opt.soft), sh: shRx ? blobSprite(shRx, shRy, 'rgba(0,0,0,0.26)') : null, glow: null };
-  if (opt && opt.glow) d.glow = blobSprite(opt.glow[0], opt.glow[1], opt.glow[2]);
+  d.lit = (opt && opt.lit) || null;
   OBD[k] = d;
 }
 function obFinish(o, px, py) {
@@ -2584,41 +3525,43 @@ function obFinish(o, px, py) {
 }
 function buildObDefs() {
   // città
-  obDef(0, OBSPR.carH, -16, -8, 30, 14, 7, 15, 3);
-  obDef(1, OBSPR.carV, -8, -16, 14, 30, 15, 8, 3);
-  obDef(2, OBSPR.bench, -11, -9, 20, 8, 4, 10, 2);
-  obDef(3, OBSPR.dump, -9, -11, 16, 10, 5, 9, 2);
-  obDef(4, OBSPR.lamp, -6, -30, 6, 6, 3, 4, 1, { glow: [20, 9, 'rgba(255,230,160,0.10)'] });
-  obDef(5, OBSPR.plant, -7, -11, 12, 9, 5, 6, 2);
+  obRP(0, OBSPR.rpCarH, 32, 16, 30, 14, 7, 15, 3);
+  obRP(1, OBSPR.rpCarV, 16, 32, 14, 30, 15, 8, 3);
+  obRP(2, OBSPR.rpBench, 16, 16, 14, 6, 3, 8, 2);
+  obRP(3, OBSPR.rpDump, 16, 16, 14, 8, 4, 8, 2);
+  obRP(4, OBSPR.rpLamp, 16, 16, 6, 5, 2, 4, 1, { lit: [0, -12, 22, '#ffe2a0', 0.36] });
+  obRP(5, OBSPR.rpPlant, 16, 16, 10, 7, 3, 6, 2);
   obDef(6, OBSPR.fount, -19, -18, 34, 16, 9, 0, 0);
+  obRP(7, OBSPR.rpB5, 80, 32, 80, 32, 16, 0, 0); obRP(8, OBSPR.rpB3, 48, 32, 48, 32, 16, 0, 0);      // palazzine
   // risaia
-  obDef(10, OBSPR.tree, -7, -16, 8, 6, 3, 7, 2);
-  obDef(11, OBSPR.rock, -8, -6, 14, 7, 4, 8, 2);
+  obRP(10, OBSPR.rpTree, 16, 16, 8, 6, 2, 7, 2);
+  obRP(11, OBSPR.rpRock, 16, 16, 13, 8, 3, 7, 2);
   obDef(12, OBSPR.reed, -5, -6, 10, 6, 2, 0, 0, { soft: true });
-  obDef(13, OBSPR.pole, -4, -18, 5, 5, 2, 4, 1, { glow: [14, 7, 'rgba(255,216,74,0.10)'] });
-  obDef(14, OBSPR.scare, -8, -16, 4, 4, 2, 4, 1);
-  obDef(15, OBSPR.slant, -8, -13, 10, 5, 3, 6, 2, { glow: [16, 8, 'rgba(255,230,160,0.12)'] });
-  obDef(16, OBSPR.pine, -8, -20, 6, 5, 3, 6, 2);
+  obDef(13, OBSPR.pole, -4, -18, 5, 5, 2, 4, 1, { lit: [0, -15, 10, '#ffd84a', 0.35] });
+  obRP(14, OBSPR.rpScare, 16, 16, 4, 4, 2, 4, 1);
+  obRP(15, OBSPR.rpSLant, 16, 16, 9, 5, 2, 6, 2, { lit: [0, -8, 14, '#ffd98a', 0.8] });
+  obRP(16, OBSPR.rpPine, 16, 16, 6, 5, 2, 6, 2);
   // vulcano
-  obDef(20, OBSPR.palm, -10, -23, 7, 6, 3, 8, 2);
-  obDef(21, OBSPR.lrock, -9, -7, 16, 9, 5, 9, 2);
+  obRP(20, OBSPR.rpPalm, 16, 16, 6, 5, 2, 7, 2);
+  obRP(21, OBSPR.rpLRock, 16, 16, 13, 8, 3, 7, 2);
   obDef(22, OBSPR.fern, -6, -7, 10, 6, 2, 0, 0, { soft: true });
   obDef(23, OBSPR.tiki, -5, -14, 9, 7, 4, 5, 2);
-  obDef(24, OBSPR.pillar, -8, -17, 10, 5, 4, 6, 2);
-  obDef(25, OBSPR.bush, -8, -10, 12, 7, 5, 7, 2);
+  obRP(24, OBSPR.rpPillar, 16, 16, 9, 5, 2, 6, 2);
+  obRP(25, OBSPR.rpBush, 16, 16, 12, 7, 3, 7, 2);
   // città invasa
-  obDef(30, OBSPR.wreck, -15, -8, 28, 13, 7, 14, 3);
-  obDef(31, OBSPR.saucer, -14, -12, 24, 12, 8, 13, 3);
+  obRP(30, OBSPR.rpWreckH, 32, 16, 28, 13, 7, 14, 3);
+  obRP(31, OBSPR.rpUfo, 48, 32, 38, 14, 9, 20, 4, { lit: [0, -10, 26, '#4fe08a', 0.3] });
   obDef(32, OBSPR.rubble, -8, -7, 15, 8, 4, 8, 2);
-  obDef(33, OBSPR.probe, -4, -15, 7, 6, 3, 4, 1, { glow: [12, 6, 'rgba(94,240,94,0.14)'] });
-  obDef(34, OBSPR.wreckV, -7, -15, 13, 28, 14, 8, 3);
+  obDef(33, OBSPR.probe, -4, -15, 7, 6, 3, 4, 1, { lit: [0, -10, 10, '#3fbf3f', 0.45] });
+  obRP(34, OBSPR.rpWreckV, 16, 32, 13, 28, 14, 8, 3);
+  obRP(35, OBSPR.rpB5i, 80, 32, 80, 32, 16, 0, 0); obRP(36, OBSPR.rpB3i, 48, 32, 48, 32, 16, 0, 0);
   // Karaguashi
-  obDef(40, OBSPR.table, -10, -9, 18, 10, 6, 10, 2);
+  obRP(40, OBSPR.rpTable, 16, 16, 14, 9, 4, 8, 2);
   obDef(41, OBSPR.counter, -13, -8, 24, 11, 6, 12, 2);
   obDef(42, OBSPR.cart, -7, -9, 12, 9, 5, 6, 2);
-  obDef(43, OBSPR.rlant, -4, -15, 6, 5, 3, 4, 1, { glow: [12, 6, 'rgba(255,106,106,0.12)'] });
-  obDef(44, OBSPR.sack, -8, -11, 11, 8, 5, 6, 2);
-  obDef(45, OBSPR.crate, -8, -11, 14, 9, 5, 7, 2);
+  obDef(43, OBSPR.rlant, -4, -15, 6, 5, 3, 4, 1, { lit: [0, -10, 12, '#ff6a4a', 0.4] });
+  obRP(44, OBSPR.rpSack, 16, 16, 11, 7, 3, 6, 2);
+  obRP(45, OBSPR.rpCrate, 16, 16, 14, 8, 3, 7, 2);
 }
 // Parti fisse dei pericoli ambientali (il resto è animato a runtime)
 const HAZSP = { lava: null, geyser: null, emit: [] };
@@ -3381,13 +4324,13 @@ function spawnEnemy(type, x, y) {
   for (let k = 0; k < E.length; k++) { const i = (eCursor + k) % E.length; if (!E[i].alive) { eCursor = i + 1; e = E[i]; break; } }
   if (!e) return null;
   const d = EDEF[type], hm = hpMul(run.t);
-  e.alive = true; e.uid = uidCounter++; e.type = type; e.def = d; e.spr = SPR[d.spr]; e.x = x; e.y = y;
+  e.alive = true; e.uid = uidCounter++; e.type = type; e.def = d; e.spr = SPR[d.spr]; if (Array.isArray(e.spr)) e.spr = e.spr[(Math.random() * e.spr.length) | 0]; e.x = x; e.y = y;
   e.hp = e.maxhp = Math.round(d.hp * hm); e.spd = d.spd * (1 + 0.012 * run.t / 60) * (0.9 + Math.random() * 0.2); e.dmg = d.dmg;
   e.r = d.r; e.t = 0; e.st = 0; e.stT = 0; e.dx = 0; e.dy = 0; e.flash = 0; e.kx = 0; e.ky = 0; e.kb = 0; e.conf = 0; e.confT = 0; e.touch = 0;
   e.fire = 0.6 + Math.random() * 1.6; e.orbT = -9; e.anim = Math.random() * 6; e.face = 0; e.dir = Math.random() < 0.5 ? 1 : -1;
   e.cd = 0.3 + Math.random() * 1.2; e.mini = !!d.mini; e.boss = !!d.boss; e.phase = 1; e.fly = !!d.fly; e.noSep = false; e.alt = 0; e.atk = 0;
   e.kbRes = d.kbRes === undefined ? 1 : d.kbRes; e.life = 0; e.name = d.name; e.ang = Math.random() * TAU; e.combo = 0;
-  e.foot = e.spr.hh - 2; e.sl = 0; e.slT = 0;
+  e.foot = e.spr.foot !== undefined ? e.spr.foot : e.spr.hh - 2; e.sl = 0; e.slT = 0; e.slO = 0;
   if (d.beh === 'swarm') { // gli sciami attraversano lo schermo puntando verso Giri (con un po' di dispersione)
     const a = Math.atan2(pl.y - y, pl.x - x) + (Math.random() - 0.5) * 0.7; e.dx = Math.cos(a); e.dy = Math.sin(a);
   }
@@ -3733,7 +4676,7 @@ function separateEnemies(dt) {
   }
 }
 function drawEnemy(c, e, ox, oy) {
-  const set = e.spr, f = Math.floor(e.anim * (e.fly ? 12 : 6)) & 1;
+  const set = e.spr, nf = set.fr[0].length, f = nf === 2 ? Math.floor(e.anim * (e.fly ? 12 : 6)) & 1 : Math.floor(e.anim * (e.fly ? 12 : 8)) % nf;
   const x = snap(e.x - ox), y = snap(e.y - oy);
   const bob = e.fly ? Math.round(Math.sin(e.anim * 6) * 1.5) - 7 : 0;
   c.drawImage(e.flash > 0 ? set.wh[e.face][f] : set.fr[e.face][f], x - set.hw, y - set.hh + bob);
@@ -4015,9 +4958,12 @@ function uiProcess() {
 }
 function uiFocusSound() { if (UI.focus !== UI.lastFocus) { if (UI.lastFocus >= 0) Sound.sfx('click'); UI.lastFocus = UI.focus; } }
 function uiReset() { UI.focus = 0; UI.lastFocus = -1; }
+const BEVEL = {};
 function panel(c, x, y, w, h, fill, border) {
-  c.fillStyle = fill; c.fillRect(x, y, w, h);
-  c.fillStyle = border; c.fillRect(x, y, w, 1); c.fillRect(x, y + h - 1, w, 1); c.fillRect(x, y, 1, h); c.fillRect(x + w - 1, y, 1, h);
+  c.fillStyle = fill; c.fillRect(x + 1, y, w - 2, h); c.fillRect(x, y + 1, w, h - 2);
+  c.fillStyle = border; c.fillRect(x + 1, y, w - 2, 1); c.fillRect(x, y + 1, 1, h - 2);
+  c.fillStyle = BEVEL[border] || (BEVEL[border] = border.charAt(0) === '#' && border.length === 7 ? mixHex(border, '#100c1a', 0.55) : border);
+  c.fillRect(x + 1, y + h - 1, w - 2, 1); c.fillRect(x + w - 1, y + 1, 1, h - 2);
 }
 function button(c, id, x, y, w, h, label, opt) {
   const i = uiItem(id, x, y, w, h, opt), foc = UI.focus === i, en = !opt || opt.en !== false, s = (opt && opt.s) || 1;
@@ -4815,12 +5761,16 @@ function drawShadows(c, ox, oy) {
       if (!(pl.dead && run.deadT < 1.0)) c.drawImage(SHD[0], snap(pl.x) - ox - SHD[0].hw, snap(pl.y) - oy + 7 - SHD[0].hh);
     } else if (id < C_AL) {
       const o = OBV[id - C_OB], d = OBD[o.k];
-      if (d.glow) c.drawImage(d.glow, o.x - ox - d.glow.hw, o.y - oy + d.base - d.glow.hh);
       if (d.sh) c.drawImage(d.sh, o.x - ox - d.sh.hw, o.y - oy + d.base - d.sh.hh);
     } else {
       const a = ALLY[id - C_AL];
       c.drawImage(SHD[3], snap(a.x - ox) - SHD[3].hw, snap(a.y - oy) + 4 - SHD[3].hh);
     }
+  }
+  for (let n = 0; n < dN; n++) {       // luci di lampioni, lanterne e dischi volanti
+    const id = dOrd[n]; if (id <= C_PL || id >= C_AL) continue;
+    const o = OBV[id - C_OB], L = OBD[o.k].lit;
+    if (L) glow(c, o.x - ox + L[0], o.y - oy + L[1], L[2], L[3], L[4]);
   }
 }
 function drawSorted(c, ox, oy) {
@@ -4839,7 +5789,7 @@ function drawSorted(c, ox, oy) {
     } else drawAlly(c, ALLY[id - C_AL], ox, oy);
   }
 }
-const _po = { fx: 0, fy: 0, anim: 0, moving: false, dash: false, hurt: false, dead: false, supreme: false, noShadow: true };
+const _po = { fx: 0, fy: 0, anim: 0, moving: false, dash: false, hurt: false, dead: false, supreme: false, noShadow: true, fxc: { h: 0, n: -1, cnt: 0, buf: null } };
 // ghost = seconda passata semitrasparente sopra a tutto: dove un nemico o un boss copre Giri, lo si intravede comunque
 function drawPlayer(c, ox, oy, ghost) {
   if (pl.dead && run.deadT < 1.0) return;
@@ -4864,6 +5814,55 @@ function drawPlayerBar(c, ox, oy) {
   R(c, x - 1, y, 26, 5, '#0b0b14'); R(c, x, y + 1, 24, 3, '#4a1010');
   R(c, x, y + 1, Math.max(0, Math.ceil(24 * f)), 3, f < 0.3 ? '#ff5a3a' : '#5ae05a');
 }
+// --- Luci e atmosfera come in Rice Power 2.0 ------------------------------------------------------
+// Ombre delle nuvole sugli stage all'aperto (risaia e isola). Il mondo è infinito: le nuvole "girano".
+let CLOUD16 = null;
+function drawClouds16(c, ox, oy) {
+  if (run.stage !== 1 && run.stage !== 2) return;
+  if (!CLOUD16) CLOUD16 = mk(124, 60, cc => { blob(cc, 42, 32, 36, 18, '#0a1030'); blob(cc, 80, 26, 34, 20, '#0a1030'); blob(cc, 62, 38, 46, 16, '#0a1030'); });
+  const PW = 760, PH = 430, t = run.t;
+  c.globalAlpha = 0.1;
+  for (let i = 0; i < 5; i++) {
+    const x = ((((i * 397 + t * (5 + i) - ox) % PW) + PW) % PW) - 130, y = ((((i * 211 + 60 - oy) % PH) + PH) % PH) - 62;
+    if (x < VW && y < VH) c.drawImage(CLOUD16, snap(x), snap(y));
+  }
+  c.globalAlpha = 1;
+}
+// Luccichio dell'acqua delle risaie: un riflesso ogni tanto, come i tile animati di Rice Power
+function drawGroundAnim16(c, ox, oy) {
+  if (run.stage !== 1) return;
+  const m = GMAP[1], t = run.t, tx0 = Math.floor(ox / 16), ty0 = Math.floor(oy / 16), tx1 = Math.floor((ox + VW) / 16), ty1 = Math.floor((oy + VH) / 16);
+  c.fillStyle = 'rgba(255,255,255,0.55)';
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+    if (m[gI(tx, ty)] !== T_PADDY) continue;
+    const h = hash2(tx * 7 + 1, ty * 13 + 5);
+    if (h > 0.45 && (t * 0.5 + h * 11) % 3 < 0.35) c.fillRect(tx * 16 - ox + 3 + (((h * 41) % 9) | 0), ty * 16 - oy + 4 + (((h * 17) % 8) | 0), 2, 1);
+  }
+}
+// Aloni dei proiettili luminosi (fuoco, plasma, pallottole dei polli): si vedono anche nel caos
+function drawProjGlows16(c, ox, oy) {
+  for (let i = 0; i < PR.length; i++) {
+    const p = PR[i]; if (!p.alive) continue;
+    const k = p.kind;
+    if (k === PK_FIRE) glow(c, snap(p.x - ox), snap(p.y - oy), 9, p.fr ? '#5aa9ff' : '#ff7a1a', 0.75);
+    else if (k === PK_LASER) glow(c, snap(p.x - ox), snap(p.y - oy), 9, p.fr ? '#5aa9ff' : '#3fbf3f', 0.75);
+    else if (k === PK_PELLET) glow(c, snap(p.x - ox), snap(p.y - oy), 6, p.fr ? '#5aa9ff' : '#ffd84a', 0.6);
+  }
+}
+// Vignettatura retinata (dithering 4x4, come sulle console a 16 bit): scurisce appena gli angoli
+function vignette16() {
+  const cv = document.createElement('canvas'); cv.width = VW; cv.height = VH;
+  const c = cv.getContext('2d'), img = c.createImageData(VW, VH), d = img.data;
+  const B = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  for (let y = 0; y < VH; y++) for (let x = 0; x < VW; x++) {
+    const nx = (x + 0.5 - VW / 2) / (VW / 2), ny = (y + 0.5 - VH / 2) / (VH / 2);
+    const v = clamp((Math.hypot(nx, ny) - 0.8) / 0.62, 0, 1) * 5, lo = Math.floor(v);
+    const lv = lo + ((v - lo) * 16 > B[(y & 3) * 4 + (x & 3)] ? 1 : 0), i = (y * VW + x) * 4;
+    d[i] = 8; d[i + 1] = 4; d[i + 2] = 24; d[i + 3] = Math.min(255, lv * 19);
+  }
+  c.putImageData(img, 0, 0);
+  return cv;
+}
 function drawGround(c, ox, oy) {
   const gr = GROUND[run.stage] || GROUND[0], S = gr.width;
   const gx = -snap(((ox % S) + S) % S), gy = -snap(((oy % S) + S) % S);
@@ -4876,7 +5875,7 @@ function drawGameScene(c, overlay) {
   // La telecamera segue Giri con un filo di ritardo. Posizione di Giri e ritardo si arrotondano
   // separatamente: così Giri non "balla" di un pixel rispetto allo sfondo mentre cammina.
   const ox = snap(pl.x) - snap(pl.x - cam.x) + sx, oy = snap(pl.y) - snap(pl.y - cam.y) + sy;
-  drawGround(c, ox, oy);
+  drawGround(c, ox, oy); drawGroundAnim16(c, ox, oy);
   if (run.st.hazards) drawHazards(c, ox, oy);
   drawPoison(c, ox, oy);
   drawAura(c, ox, oy);
@@ -4889,6 +5888,8 @@ function drawGameScene(c, overlay) {
   drawBarrier(c, ox, oy);
   drawOrbit(c, ox, oy);
   drawFx(c, ox, oy);
+  drawClouds16(c, ox, oy);
+  drawProjGlows16(c, ox, oy);
   drawProjectiles(c, ox, oy);
   drawParticles(c, ox, oy);
   drawAmbient(c, ox, oy);
@@ -4948,7 +5949,7 @@ function buildVignettes() {
     gr.addColorStop(0, 'rgba(' + r + ',' + g + ',' + b + ',0)'); gr.addColorStop(1, 'rgba(' + r + ',' + g + ',' + b + ',' + a1 + ')');
     c.fillStyle = gr; c.fillRect(0, 0, VW, VH);
   });
-  VIGN = make(4, 4, 16, 0.34); VIGNRED = make(200, 16, 24, 0.5);
+  VIGN = vignette16(); VIGNRED = make(200, 16, 24, 0.5);
 }
 function drawVignette(c) {
   c.drawImage(VIGN, 0, 0);
@@ -5156,7 +6157,7 @@ function frame(ts) {
 function init() {
   Save.load();
   ssCap = clamp((Opt.cap | 0) + 1, 1, 5);          // a ogni avvio si riprova un gradino più su di quello che reggeva
-  buildSprites(); buildGround(); buildWorldSprites(); buildTitleBg(); buildVignettes(); initPools();
+  buildSprites(); buildRpSprites(); buildGround(); buildWorldSprites(); buildTitleBg(); buildVignettes(); initPools();
   G.flash = 0; G.cards = []; G.chest = null; G.resetArm = 0; G.quitArm = 0; G.banishMode = false;
   Touch.init(); resize();
   document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'PLAYING') pauseGame(); });

@@ -34,7 +34,7 @@ Nelle opzioni si regolano volume di musica ed effetti, schivata, numeri del dann
 
 **5 mondi**, gli stessi di Rice Power, ognuno con nemici, pericoli e boss propri:
 
-1. **Città** — cittadini affamati, camerieri, gatti randagi, piccioni. Boss: *Il Maître Furioso*.
+1. **Città** — strade, parco e palazzine; cittadini affamati, camerieri, gatti randagi, piccioni. Boss: *Il Maître Furioso*.
 2. **Risaia di Montagna** — cervi che caricano, branchi di lupi, orsi. Boss: *Il Grande Orso della Risaia*.
 3. **Isola del Vulcano** — pozze di lava e geyser; calamari di fuoco, serpenti velenosi, polli mitraglieri. Boss: *Tako Inferno*.
 4. **Città Invasa** — barriere laser; alieni scout, laser e pesanti, droni, il Sushi Hunter. Boss: *Imperatore Gnam-Zor*.
@@ -52,6 +52,7 @@ Il gioco è una PWA: aprendo il link su telefono o tablet si può aggiungere all
 
 - Un unico `index.html` (HTML, CSS e JavaScript vanilla), più `manifest.json`, `sw.js` e le icone per la PWA.
 - Risoluzione virtuale 384×216 scalata con pixel nitidi; font bitmap disegnato via codice.
+- **Stessa grafica di Rice Power 2.0**: stile a 16 bit con contorni, luce radente, luci e aloni, bordi irregolari fra i terreni. Persone, animali, alieni, boss e oggetti sono disegnati dalle stesse funzioni del gioco originale.
 - **Movimento fluido**: gli sprite restano in pixel art, ma personaggi e telecamera si spostano con la precisione dei pixel reali dello schermo, senza scatti. L'opzione si può spegnere per tornare alla resa classica a pixel interi.
 - Passo di simulazione semi-fisso: il gioco va alla stessa velocità a 30, 60, 90 o 120 Hz e non rallenta se gli FPS calano.
 - Object pooling e griglia spaziale per gestire centinaia di nemici e proiettili; qualità adattiva (risoluzione interna e particelle) se gli FPS calano.
