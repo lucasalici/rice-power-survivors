@@ -80,11 +80,14 @@
 <script>
 'use strict';
 // ============================================================================
-//  RICE POWER SURVIVORS - L'assalto al Riso Supremo                 versione 2.1
+//  RICE POWER SURVIVORS - L'assalto al Riso Supremo                 versione 2.2
 //  Gioco completo: 5 stage (Città, Risaia di Montagna, Isola del Vulcano, Città Invasa,
 //  Karaguashi), 5 personaggi, 10 armi, 10 passivi, 6 evoluzioni, sushi alleati, finale.
 //  2.1: grafica allineata a Rice Power 2.0 - stile 16 bit (contorni, luce radente, luci e aloni),
 //       creature e oggetti disegnati dalle funzioni originali, terreni con bordi irregolari.
+//  2.2: icone ridisegnate pixel per pixel; cinque mini-boss diversi per stage, ognuno con i suoi
+//       attacchi (zone di pericolo annunciate a terra, linee di carica); difficoltà ribilanciata
+//       (folla minima, vita e danno che crescono, primi minuti morbidi); musica che non salta più.
 //
 //  Un solo file HTML. Niente librerie, niente immagini, niente audio esterno:
 //  grafica su Canvas 2D, audio sintetizzato con Web Audio API.
@@ -97,7 +100,7 @@
 //   5. SPRITE        SpriteFX e sprite di Rice Power 2.0, sprite pre-renderizzati, icone, personaggi
 //   6. STATO         pool, griglia spaziale, terreni a tile, ostacoli, pericoli
 //   7. PASSIVI e ARMI
-//   8. NEMICI, SPAWNER, PROIETTILI, PICKUP
+//   8. NEMICI, MINI-BOSS, DIFFICOLTÀ, SPAWNER, PROIETTILI, PICKUP
 //   9. PARTICELLE, EFFETTI, LEVEL-UP, CIOTOLA SUPREMA
 //  10. UI e schermate, HUD
 //  11. UPDATE, RENDER DELLA SCENA
@@ -107,7 +110,7 @@
 // ---------------------------------------------------------------------------
 // 1. CONFIG
 // ---------------------------------------------------------------------------
-const VW = 384, VH = 216, VERSION = '2.1';
+const VW = 384, VH = 216, VERSION = '2.2';
 const CFG = {
   stageDuration: 900,            // secondi (15 minuti): configurabile
   maxEnemies: 400, maxProj: 640, maxGems: 420, maxParticles: 420, maxFx: 140, maxNums: 36, maxPickups: 28,
@@ -117,7 +120,7 @@ const CFG = {
   invTime: 0.45,
   magnetBase: 34, gemSpeed: 200,
   step: 1 / 60,
-  xpNeed: L => Math.round(4 + L * 3.4 + L * L * 0.2),
+  xpNeed: L => Math.round(5 + L * 3.6 + L * L * 0.32),
 };
 // RESA A SCHERMO
 // Il gioco ragiona sempre in pixel "virtuali" (384x216), ma disegna su un canvas interno SS volte
@@ -349,7 +352,7 @@ const Sound = {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
-      this.ctx = new AC();
+      try { this.ctx = new AC({ latencyHint: 'balanced' }); } catch (e) { this.ctx = new AC(); }   // un po' di margine in più contro i crepitii
       this.master = this.ctx.createGain(); this.master.gain.value = 0.7; this.master.connect(this.ctx.destination);
       this.sfxBus = this.ctx.createGain(); this.sfxBus.connect(this.master);
       this.musBus = this.ctx.createGain(); this.musBus.connect(this.master);
@@ -361,7 +364,9 @@ const Sound = {
       this.setVolumes();
     } catch (e) { this.ready = false; }
   },
-  resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); },
+  resume() { if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') { try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } },
+  // scheda nascosta o app in secondo piano: l'audio si ferma del tutto e riprende dallo stesso punto
+  hush(on) { if (!this.ctx || this.ctx.state === 'closed') return; try { const p = on ? this.ctx.suspend() : this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} },
   setVolumes() {
     if (!this.ready) return;
     this.sfxBus.gain.value = Opt.sfx / 10 * 0.9;
@@ -513,6 +518,7 @@ const Music = {
     }
   },
   compiled: {}, cur: null, curName: null, step: 0, next: 0, bus: null, shaperCurve: null,
+  AHEAD: 0.6, DET2: [-7, 7], DET1: [0],
   compile(t) {
     const steps = t.lead.length * 16, lead = new Array(steps).fill(null), chord = new Array(steps).fill(null), chordStart = new Array(steps).fill(false);
     t.lead.forEach((bar, bi) => {
@@ -540,7 +546,7 @@ const Music = {
     this.cur = t ? (this.compiled[name] || (this.compiled[name] = this.compile(t))) : null;
     this.step = 0;
     this.releaseBus();
-    this.next = Sound.ready ? Sound.ctx.currentTime + 0.08 : 0;
+    this.next = 0;                 // l'attacco lo fissa update(), sul primo istante utile
   },
   stop() { this.cur = null; this.curName = null; this.releaseBus(); },
   releaseBus() {
@@ -640,8 +646,9 @@ const Music = {
     const ac = Sound.ctx, g = ac.createGain(), f = ac.createBiquadFilter();
     f.type = 'lowpass'; f.frequency.value = mute ? 1100 : 4200; f.Q.value = 0.7;
     f.connect(g); g.connect(this.bus.gtrIn);
-    this.env(g, t, vol, 0.004, dur, mute ? 0.03 : 0.08);
-    for (const m of midis) for (const det of [-7, 7]) {
+    this.env(g, t, mute ? vol * 1.35 : vol, 0.004, dur, mute ? 0.03 : 0.08);
+    // le note stoppate, che sono le più fitte, usano un oscillatore per nota invece di due
+    for (const m of midis) for (const det of (mute ? this.DET1 : this.DET2)) {
       const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = midiFreq(m); o.detune.value = det;
       o.connect(f); o.start(t); o.stop(t + dur + 0.03);
     }
@@ -712,12 +719,19 @@ const Music = {
       if (tr.harm && (pass % 2 === 1 || tr.harm.indexOf(bar) >= 0)) this.lead(this.harmony(ev.midi, tr), t, dur, 0.08);
     }
   },
+  // Sequencer. Le note si prenotano sull'orologio dell'audio con più di mezzo secondo di anticipo, e a
+  // prenotarle pensano sia il ciclo di gioco sia un timer: un frame lento o uno scatto del browser
+  // non si sentono. Se si resta comunque indietro, i sedicesimi persi si saltano restando a tempo
+  // (una breve pausa), invece di suonarli tutti insieme in ritardo.
   update() {
     if (!this.cur || !Sound.ready) return;
-    const ac = Sound.ctx, tr = this.cur, sd = 60 / tr.bpm / 4;
-    if (this.next < ac.currentTime - 0.3) this.next = ac.currentTime + 0.02;
+    const ac = Sound.ctx;
+    if (ac.state !== 'running') return;
+    const tr = this.cur, sd = 60 / tr.bpm / 4, now = ac.currentTime;
+    if (!this.next) { this.next = now + 0.06; this.step = 0; }
+    else if (this.next < now + 0.02) { const miss = Math.ceil((now + 0.05 - this.next) / sd); this.next += miss * sd; this.step += miss; }
     let guard = 0;
-    while (this.next < ac.currentTime + 0.2 && guard++ < 16) {
+    while (this.next < now + this.AHEAD && guard++ < 24) {
       if (Opt.music > 0) { try { this.ensureBus(); this.playStep(tr, this.step, this.next, sd); } catch (e) { /* un errore audio non ferma mai il gioco */ } }
       this.next += sd; this.step++;
     }
@@ -954,7 +968,7 @@ const SHOP = [
   { id: 'dmg',  name: 'WASABI FRESCO',     desc: '+6% DANNO DELLE ARMI',     max: 5, cost: [60, 120, 210, 340, 520] },
   { id: 'spd',  name: 'GAMBE DI SALMONE',  desc: '+4% VELOCITÀ', max: 5, cost: [40, 90, 160, 260, 420] },
   { id: 'mag',  name: 'CALAMITA ANTICA',   desc: '+15% RAGGIO DEI CHICCHI',  max: 5, cost: [40, 90, 160, 260, 420] },
-  { id: 'reg',  name: 'MOCHI MATTUTINO',   desc: '+0.2 VITA AL SECONDO',     max: 5, cost: [70, 140, 240, 380, 560] },
+  { id: 'reg',  name: 'MOCHI MATTUTINO',   desc: '+0.1 VITA AL SECONDO',     max: 5, cost: [70, 140, 240, 380, 560] },
   { id: 'luck', name: 'TRIFOGLIO DI RISO', desc: '+5% FORTUNA',              max: 5, cost: [60, 120, 210, 340, 520] },
   { id: 'rer',  name: 'RILANCI',           desc: '+1 RILANCIO PER PARTITA',  max: 3, cost: [120, 260, 480] },
   { id: 'ban',  name: 'BANDI',             desc: '+1 BANDISCI PER PARTITA',  max: 3, cost: [120, 260, 480] },
@@ -1932,9 +1946,13 @@ function rpDrawEnemy(c, e) {
     case 'hunter': drawHunter(c, 0, 0, e); break;
     case 'gnamzor': drawGnamzor(c, 0, 0, e); break;
     case 'chef': drawChef(c, 0, 0, e); break;
+    default: mbDraw(c, e);
   }
 }
-function rpRecord(e) { rpNoShadow = true; FXS.begin(); rpDrawEnemy(FXR, e); rpNoShadow = false; FXS.rawN = 0; }
+function rpRecord(e) {
+  rpNoShadow = true; FXS.begin(); mbCol = null; rpDrawEnemy(FXR, e); rpNoShadow = false; FXS.rawN = 0;
+  if (mbCol) for (let i = 0; i < FXS.n; i++) { const nc = mbCol[TONE.base[FXS.rc[i]]]; if (nc) FXS.rc[i] = toneId(nc); }
+}
 // Set di sprite (stessa forma di spriteSet) per una creatura di Rice Power: fino a 4 pose del passo,
 // i due versi disegnati ciascuno con la luce dal lato giusto. seed sceglie la variante (i cittadini).
 function rpSet(type, seed, boss) {
@@ -1954,6 +1972,148 @@ function rpSet(type, seed, boss) {
     set.fr[d].push(cv); set.wh[d].push(silhouette(cv, '#ffffff'));
   }
   return set;
+}
+// --- MINI-BOSS: sprite ---------------------------------------------------------------------------
+// Ogni mini-boss è composto con le funzioni di disegno di Rice Power, ingrandite di 2 o 3 volte
+// come fa Rice Power per i suoi boss, più qualche accessorio. mbCol = cambio di colori applicato
+// alla registrazione (le varianti: il lupo bianco, il cobra dorato...).
+let mbCol = null;
+const HSK = '#f1c27d', GOLD = '#ffd84a';
+const GOLD2 = '#ffc832';     // l'oro delle corone (diverso da GOLD: i cambi di colore non lo toccano)
+function mbCrown(c, x, y) { fillR(c, x, y, 3, 1, GOLD2); fillR(c, x, y - 1, 1, 1, GOLD2); fillR(c, x + 2, y - 1, 1, 1, GOLD2); }
+function mbDraw(c, e) {
+  const f = e.facing >= 0 ? 1 : -1, right = f > 0;
+  const S = s => { c.save(); c.scale(s, s); };
+  const P = (x, y, w, h, col) => fillR(c, right ? x : -x - w, y, w, h, col);   // rettangolo disegnato per chi guarda a destra, specchiato per l'altro verso
+  mbCol = null;
+  switch (e.type) {
+    // --- Città ---
+    case 'capo':            // Capocameriere: gilet, vassoio, spalline dorate e baffi
+      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#222222', shirt: '#f4f4f4', pants: '#1a1a1a', vest: true }); drawTray(c, 0, 0, e);
+      fillR(c, -7, -11, 2, 1, GOLD); fillR(c, 5, -11, 2, 1, GOLD); fillR(c, -1, -10, 2, 1, GOLD); fillR(c, -2 + f, -14, 4, 1, '#222222');
+      c.restore(); break;
+    case 'repiccione': {    // Re dei Piccioni: grasso, collo cangiante, occhio rosso e corona
+      S(2);
+      const flap = Math.sin(e.anim * 18) > 0;
+      P(-11, -9, 4, 3, '#5a5a66'); P(-13, -8, 3, 2, '#4a4a56');
+      P(-8, -11, 13, 7, '#8a8a96'); P(-7, -12, 11, 1, '#8a8a96'); P(-6, -4, 9, 1, '#7a7a86'); P(-3, -8, 7, 4, '#a8a8b4');
+      if (flap) { P(-6, -16, 8, 5, '#6c6c78'); P(-4, -18, 5, 2, '#6c6c78'); P(-5, -13, 6, 1, '#a0a0ac'); }
+      else { P(-7, -10, 9, 5, '#6c6c78'); P(-6, -5, 6, 2, '#6c6c78'); P(-6, -9, 7, 1, '#a0a0ac'); }
+      P(3, -14, 4, 5, '#4a9a5a'); P(3, -11, 4, 1, '#8a5ab8');
+      P(3, -18, 5, 5, '#7c7c88'); P(4, -19, 3, 1, '#7c7c88'); P(6, -17, 1, 1, '#e8303f');
+      P(8, -16, 2, 1, '#ff9933'); P(8, -15, 1, 1, '#e0a020');
+      P(-3, -3, 1, 2, '#e8789a'); P(1, -3, 1, 2, '#e8789a'); P(-4, -1, 3, 1, '#e8789a'); P(0, -1, 3, 1, '#e8789a');
+      P(3, -21, 5, 2, GOLD2); P(3, -22, 1, 1, GOLD2); P(5, -22, 1, 1, GOLD2); P(7, -22, 1, 1, GOLD2); P(5, -21, 1, 1, '#e8303f');
+      c.restore(); break;
+    }
+    case 'gattara':         // Gattara: scialle, crocchia grigia e un gatto in braccio
+      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#c8c8d4', shirt: '#b84a8a', pants: '#4a3a5a', apron: true });
+      fillR(c, -1, -19, 3, 2, '#c8c8d4'); fillR(c, -5, -11, 10, 2, '#7a2a5a');
+      c.restore();
+      c.save(); c.translate(7 * f, -11); drawCat(c, 0, 0, e); c.restore(); break;
+    case 'buttafuori':      // Buttafuori: grosso, calvo, tutto in nero, occhiali scuri
+      S(2); drawHuman(c, 0, 0, e, { skin: '#c68642', hair: '#c68642', shirt: '#15151f', pants: '#15151f', chubby: true });
+      fillR(c, -3 + f, -15, 5, 1, '#111111'); fillR(c, -8, -10, 2, 2, '#15151f'); fillR(c, 6, -10, 2, 2, '#15151f'); fillR(c, -1, -11, 2, 1, '#f4f4f4');
+      c.restore(); break;
+    case 'critico':         // Critico gastronomico: cilindro, bavaglino, monocolo e forchetta
+      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#6b4a2a', shirt: '#5a3a8a', pants: '#2a2a3a', bib: true, chubby: true });
+      fillR(c, -5, -18, 10, 1, '#1a1a28'); fillR(c, -3, -22, 6, 4, '#1a1a28'); fillR(c, -3, -19, 6, 1, '#d62828');
+      fillR(c, 2 + f, -15, 1, 1, GOLD); fillR(c, 8 * f, -17, 1, 9, '#c8c8d4'); fillR(c, 8 * f - 1, -19, 3, 2, '#c8c8d4'); fillR(c, 8 * f, -19, 1, 1, '#8a8a96');
+      c.restore(); break;
+    // --- Risaia ---
+    case 'lupoalfa':        // Lupo Alfa: il più nero del branco, occhi rossi
+      mbCol = { '#6e6e7a': '#34343e', '#50505c': '#1e1e26', '#9a9aa6': '#5a5a66', '#ffd84a': '#ff4040' };
+      S(2); drawWolf(c, 0, 0, e); c.restore(); break;
+    case 'cervoreale':      // Cervo Reale: palchi d'oro
+      mbCol = { '#d9b382': '#ffd84a', '#8b5a2b': '#9a5226', '#b07a45': '#c8843e' };
+      S(2); drawDeer(c, 0, 0, e); c.restore(); break;
+    case 'spaventa':        // Spaventapasseri posseduto: quello dei campi, ma con gli occhi accesi
+      mbCol = { '#111111': '#ff4040' };
+      S(2); drawScarecrow(c, -8, -16); c.restore(); break;
+    case 'contadino':       // Contadino furioso: cappello di paglia e rastrello
+      S(2); drawHuman(c, 0, 0, e, { skin: '#d9a066', hair: '#555555', shirt: '#4a6fa5', pants: '#5a3a1e', hat: true });
+      fillR(c, 8 * f, -20, 1, 18, '#8b5a2b'); fillR(c, 8 * f - 2, -21, 5, 1, '#9a9aa6');
+      fillR(c, 8 * f - 2, -20, 1, 2, '#9a9aa6'); fillR(c, 8 * f, -20, 1, 2, '#9a9aa6'); fillR(c, 8 * f + 2, -20, 1, 2, '#9a9aa6');
+      c.restore(); break;
+    case 'lupabianca':      // Lupa Bianca: pelo candido, occhi di ghiaccio
+      mbCol = { '#6e6e7a': '#e8e8f0', '#50505c': '#b0b0c0', '#9a9aa6': '#ffffff', '#ffd84a': '#5ad0ff' };
+      S(2); drawWolf(c, 0, 0, e); c.restore(); break;
+    // --- Vulcano ---
+    case 'gallo':           // Gallo Mitragliere: piume nere, cresta rossa
+      mbCol = { '#ffffff': '#34445a', '#e8e8f0': '#1e2a3a', '#d0d0dc': '#141c28', '#111111': '#ffd84a' };
+      S(2); drawChicken(c, 0, 0, e); c.restore(); break;
+    case 'cobra':           // Cobra Reale: dorato, con la corona
+      mbCol = { '#5aa02c': '#d0a020', '#3f8f33': '#9a7010', '#7fc44a': '#f0d060', '#9b59b6': '#e8303f', '#ffd84a': '#ffffff' };
+      S(2); drawSnake(c, 0, 0, e); mbCrown(c, (right ? 2 : -2) - 1, -8); c.restore(); break;
+    case 'gallina':         // Gallina Bombarola: piume brune, lanciauova
+      mbCol = { '#ffffff': '#c8844a', '#e8e8f0': '#a0622e', '#d0d0dc': '#7a4a22', '#2a2a30': '#5a3a1e', '#4a4a58': '#8b5a2b' };
+      S(2); drawChicken(c, 0, 0, e); c.restore(); break;
+    case 'golem':           // Golem di Lava: un masso lavico con gli occhi
+      S(2); drawBoulder(c, -8, -16, 1, 1, true);
+      fillR(c, -4, -8, 2, 2, GOLD); fillR(c, 2, -8, 2, 2, GOLD); fillR(c, -4, -9, 2, 1, '#1e181e'); fillR(c, 2, -9, 2, 1, '#1e181e'); fillR(c, -2, -4, 4, 1, '#ff7a1a');
+      c.restore(); break;
+    case 'sciamano':        // Calamaro Sciamano: viola
+      mbCol = { '#d9442b': '#8a5ab8', '#f06a2b': '#b07ae0', '#9a2a1a': '#5a3a8a', '#c0392b': '#6a4a9a', '#ffb0a0': '#e0c8ff' };
+      S(2); drawSquid(c, 0, 0, e, false); c.restore(); break;
+    // --- Città invasa ---
+    case 'ufo':             // Disco Volante: cupola arancione, per non confonderlo con l'Imperatore
+      mbCol = { '#6fd0e8': '#ff9a3a', '#c0f0ff': '#ffd8a0', '#ff4fd8': '#ff4040' };
+      drawUFO(c, -24, -31); break;
+    case 'dronemadre':      // Drone Madre
+      S(2); drawDrone(c, 0, 0, e); fillR(c, -5, -5, 2, 1, '#ff4040'); fillR(c, 3, -5, 2, 1, '#ff4040'); c.restore(); break;
+    case 'generale':        // Generale Pesante: tuta rossa, medaglia
+      mbCol = { '#6a2c8a': '#a81420', '#9b59b6': '#e8303f' };
+      S(2); drawHeavyAlien(c, 0, 0, e); fillR(c, -1, -8, 2, 2, GOLD); c.restore(); break;
+    case 'ambasciatore':    // Ambasciatore Laser: tuta bianca da cerimonia
+      mbCol = { '#6a2c8a': '#c8c8dc', '#9b59b6': '#ffffff' };
+      S(2); drawLaserAlien(c, 0, 0, e); fillR(c, -3, -8, 6, 1, '#e8303f'); c.restore(); break;
+    // --- Karaguashi ---
+    case 'souschef':        // Sous Chef: toque, grembiule, fazzoletto rosso, baffi e coltello
+      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#8a3a1a', shirt: '#ffffff', pants: '#2a2a3a', toque: true, apron: true }); drawKnifeHand(c, 0, 0, e);
+      fillR(c, -3, -11, 6, 1, '#d62828'); fillR(c, -2 + f, -14, 4, 1, '#8a3a1a');
+      c.restore(); break;
+    case 'reratto': {       // Re dei Ratti: orecchie grandi, coda lunga, un dente solo e la corona
+      S(2);
+      const w = Math.round(Math.sin(e.anim * 12)), a = Math.max(0, w), b = Math.max(0, -w);
+      P(-17, -6, 7, 1, '#f2b8c6'); P(-18, -7 + w, 2, 1, '#f2b8c6'); P(-11, -6, 2, 2, '#e89ab0');
+      P(-10, -11, 14, 8, '#8a8a96'); P(-9, -12, 12, 1, '#8a8a96'); P(-10, -11, 14, 2, '#74748a'); P(-8, -5, 10, 2, '#b0b0bc');
+      P(-8, -3 + a, 2, 3 - a, '#f2b8c6'); P(1, -3 + b, 2, 3 - b, '#f2b8c6');
+      P(3, -13, 7, 7, '#8a8a96'); P(9, -10, 2, 3, '#9a9aa6'); P(11, -9, 1, 1, '#f2b8c6');
+      P(3, -16, 3, 3, '#8a8a96'); P(4, -15, 1, 1, '#f2b8c6'); P(7, -16, 3, 3, '#8a8a96'); P(8, -15, 1, 1, '#f2b8c6');
+      P(7, -11, 1, 1, '#e8303f'); P(9, -7, 1, 2, '#ffffff');
+      P(4, -18, 5, 2, GOLD2); P(4, -19, 1, 1, GOLD2); P(6, -19, 1, 1, GOLD2); P(8, -19, 1, 1, GOLD2); P(6, -18, 1, 1, '#e8303f');
+      c.restore(); break;
+    }
+    case 'tonno':           // Tonno Surgelato
+      S(3); drawFrozenFish(c, 0, 0, e); c.restore(); break;
+    case 'lavapiatti':      // Lavapiatti: bandana, grembiule e mocio
+      S(2); drawHuman(c, 0, 0, e, { skin: '#d9a066', hair: '#222222', shirt: '#6fa8c8', pants: '#3a3a48', apron: true, bandana: true }); drawMop(c, 0, 0, e);
+      c.restore(); break;
+    case 'mannaia':         // Grande Mannaia: una mannaia che saltella sul manico, con la faccia sulla lama
+      S(2);
+      fillR(c, -2, -8, 3, 8, '#8a6a4a'); fillR(c, -2, -8, 1, 8, '#a87642'); fillR(c, -1, -6, 1, 1, '#c8c8d4'); fillR(c, -1, -3, 1, 1, '#c8c8d4');
+      fillR(c, -6, -22, 11, 14, '#c8c8d4'); fillR(c, -6, -22, 2, 14, '#ffffff'); fillR(c, 4, -22, 1, 14, '#8a8a96'); fillR(c, -6, -9, 11, 1, '#8a8a96');
+      fillR(c, 2, -21, 2, 2, '#3a3a48');
+      fillR(c, -4, -17, 2, 2, '#111111'); fillR(c, 0, -17, 2, 2, '#111111'); fillR(c, -4, -18, 2, 1, '#d62828'); fillR(c, 0, -18, 2, 1, '#d62828');
+      fillR(c, -3, -13, 4, 1, '#7a1e1e'); fillR(c, -3, -12, 1, 1, '#ffffff'); fillR(c, 0, -12, 1, 1, '#ffffff');
+      c.restore(); break;
+    case 'ratto': drawRat(c, 0, 0, e); break;   // il topo di cucina (nemico comune del Karaguashi)
+  }
+}
+// i mini-boss e il topo: stessi set di sprite delle altre creature di Rice Power
+function buildMiniSprites() {
+  for (const k in EDEF) { const d = EDEF[k]; if (d.rp) SPR[d.spr] = rpSet(d.rp, 0.5); }
+  mbCol = null;
+  const it = rows => { const m = pxmap(rows); return itemSprite(m.width, m.height, c => c.drawImage(m, 0, 0)); };
+  // i loro proiettili
+  SPR.sil.capo = silhouette(SPR.capo.fr[0][0], '#0a0a16');
+  PSP.feath = [it(['....ss.', '...sWs.', '..sWWs.', '.sWWs..', '.sWs...', 'ss.....', 's......']),
+               it(['.ss....', '.sWs...', '.sWWs..', '..sWWs.', '...sWs.', '.....ss', '......s'])];
+  PSP.can = [it(['.sssss.', 'sWWWWWs', 'srrrrrS', 'srwwrrS', 'srrrrrS', 'sSSSSSS', '.SSSSS.'])];
+  PSP.star = [it(['...y...', '..yhy..', 'yyhhhyy', '.yhWhy.', '.yhyhy.', 'yy...yy']), it(['...h...', '..hWh..', 'hhWWWhh', '.hWWWh.', '.hWhWh.', 'hh...hh'])];
+  PSP.ice = [it(['...i...', '..iWi..', '.iWWAi.', 'iWAAAiI', '.iAAiI.', '..iiI..', '...I...'])];
+  PSP.venom = [it(['..vvv..', '.vEvvv.', 'vEvvvvV', 'vvvvvvV', 'vvvvvVV', '.vvVVV.', '..VVV..'])];
+  PSP.bubble = [it(['..iiiii..', '.iAAAAAi.', 'iAWW...Ai', 'iAW....Ai', 'iA.....Ai', 'iA.....Ai', 'iA....aAi', '.iAAAAAi.', '..iiiii..'])];
 }
 // Sostituisce gli sprite delle creature che Survivors ha in comune con Rice Power
 function buildRpSprites() {
@@ -2122,19 +2282,42 @@ function drawSet(c, set, dir, f, x, y, white) {
 const SPR = {};      // sprite dei nemici
 const PSP = {};      // proiettili
 const ISP = {};      // pickup
-const ICON = {};     // icone 16x16 di armi e passivi
+const ICON = {};     // icone 16x16 di armi, passivi ed evoluzioni
 let GEMSP = null, SHADOW = null;
+
+// --- DISEGNI A MAPPA DI PIXEL ------------------------------------------------------------------
+// Icone e oggetti piccoli sono disegnati un pixel alla volta: una riga di testo per riga di pixel,
+// un carattere per colore (tavolozza PXC, '.' = trasparente). Contorno e luce radente li aggiunge
+// poi fx16, come per tutti gli altri sprite.
+const PXC = {
+  K: '#1a1420', k: '#3a3046', W: '#ffffff', w: '#f7f3e8', c: '#dcd6c6', C: '#b0a898',
+  o: '#f28b4b', O: '#c9602a', p: '#f9b98f', r: '#e8303f', R: '#a81420', q: '#ff8a8a',
+  g: '#3fbf3f', G: '#237a2c', l: '#9ef29e', n: '#16241a', N: '#4a7a4a', m: '#28402a',
+  b: '#5a3418', B: '#2e1a0e', t: '#9a6a3a', y: '#ffd84a', Y: '#d0901a', h: '#fff6b0',
+  s: '#d0d0dc', S: '#8a8a9c', u: '#2f6fd6', U: '#1f4a9a', a: '#78b0ff', A: '#d8ecff',
+  i: '#8fd3ff', I: '#3a90e8', M: '#f6b8cc', e: '#d87aa0', E: '#fde0ea', v: '#9a6ac8', V: '#5a3a8a',
+  d: '#c99a5f', D: '#8a4a28', H: '#e8c088', f: '#ff7a1a', F: '#ffb347', j: '#e8b84a', J: '#b87a22', x: '#f8dc90',
+  z: '#7ab84a', Z: '#4a8a3a', 1: '#ead8ac', 2: '#c2a878', 3: '#7a5230', 4: '#4a3018',
+  5: '#7ad878', 6: '#3fa84a', 7: '#237a34', 8: '#f6ecd8', 9: '#5a5a74', 0: '#8a8aa6', L: '#7ab87a', T: '#c8f5b0',
+};
+function pxmap(rows) {
+  const w = rows[0].length;
+  return mk(w, rows.length, c => {
+    for (let y = 0; y < rows.length; y++) {
+      const row = rows[y];
+      if (row.length !== w) console.error('pxmap: riga ' + y + ' lunga ' + row.length + ' invece di ' + w + ': ' + row);
+      for (let x = 0; x < w; x++) { const col = PXC[row[x]]; if (col) { c.fillStyle = col; c.fillRect(x, y, 1, 1); } }
+    }
+  });
+}
+// linea di pixel spessa th (per bacchette e manici)
+function pxline(c, x0, y0, x1, y1, col, th) {
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) || 1;
+  for (let i = 0; i <= n; i++) R(c, Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), th || 1, 1, col);
+}
 
 function buildSprites() {
   // --- NEMICI --------------------------------------------------------------
-  SPR.capocameriere = spriteSet(24, 28, 2, (c, f) => {
-    R(c, 6, 20, 4, 8 - f, '#222222'); R(c, 14, 20, 4, 7 + f, '#222222');
-    R(c, 4, 10, 16, 10, '#f4f4fa'); R(c, 4, 14, 16, 2, '#d62828'); R(c, 11, 11, 2, 3, '#c8c8d4'); R(c, 11, 17, 2, 1, '#c8c8d4');
-    R(c, 2, 10, 3, 2, '#ffd84a'); R(c, 19, 10, 3, 2, '#ffd84a');
-    R(c, 2, 12, 2, 6, '#f4f4fa'); R(c, 20, 12, 2, 6, '#f4f4fa'); R(c, 2, 18, 2, 2, '#f1c27d'); R(c, 20, 18, 2, 2, '#f1c27d'); R(c, 19, 17, 5, 1, '#c8c8d4');
-    R(c, 6, 0, 12, 3, '#c8c8d4'); R(c, 5, 3, 14, 1, '#9a9aa6'); R(c, 8, 1, 3, 1, '#ffffff'); R(c, 11, 0, 2, 1, '#ffffff');
-    R(c, 8, 4, 8, 6, '#f1c27d'); R(c, 9, 6, 2, 1, '#111111'); R(c, 13, 6, 2, 1, '#111111'); R(c, 9, 5, 2, 1, '#222222'); R(c, 13, 5, 2, 1, '#222222'); R(c, 9, 8, 6, 1, '#222222'); R(c, 11, 9, 2, 1, '#7a1e1e');
-  });
   SPR.maitre = spriteSet(34, 40, 2, (c, f) => {
     R(c, 9, 30, 6, 10 - f, '#15151f'); R(c, 19, 30, 6, 9 + f, '#15151f'); R(c, 8, 38 - f, 8, 2, '#0a0a10'); R(c, 18, 37 + f, 8, 2, '#0a0a10');
     R(c, 6, 14, 22, 18, '#1a1a28'); R(c, 13, 14, 8, 13, '#ffffff'); R(c, 15, 18, 1, 1, '#1a1a28'); R(c, 15, 22, 1, 1, '#1a1a28');
@@ -2146,23 +2329,6 @@ function buildSprites() {
     R(c, 12, 5, 4, 1, '#111111'); R(c, 18, 5, 4, 1, '#111111'); R(c, 15, 4, 1, 1, '#111111'); R(c, 18, 4, 1, 1, '#111111');
     R(c, 12, 10, 10, 2, '#111111'); R(c, 11, 11, 1, 1, '#111111'); R(c, 22, 11, 1, 1, '#111111'); R(c, 15, 12, 4, 1, '#7a1e1e');
     R(c, 22, 2, 2, 1, '#e8303f'); R(c, 23, 3, 1, 1, '#e8303f');
-  });
-  // --- NEMICI: RISAIA DI MONTAGNA ------------------------------------------
-  SPR.lupoalfa = spriteSet(22, 15, 2, (c, f) => {
-    R(c, 3, 12, 3, 3 - f, '#242430'); R(c, 8, 12 + f, 3, 3 - f, '#242430'); R(c, 12, 12 - f, 3, 3 + f, '#242430'); R(c, 16, 12, 3, 3 + f, '#242430');
-    R(c, 1, 4, 17, 8, '#3a3a44'); R(c, 1, 4, 17, 2, '#52525e'); R(c, 4, 9, 9, 3, '#c8c8d4');
-    R(c, 17, 2, 5, 5, '#3a3a44'); R(c, 20, 2, 1, 2, '#e8303f'); R(c, 18, 0, 1, 2, '#242430'); R(c, 15, 0, 1, 2, '#242430');
-    R(c, 0, 1, 2, 3, '#242430');
-  });
-  // --- NEMICI: ISOLA DEL VULCANO --------------------------------------------
-  SPR.gallo = spriteSet(24, 26, 2, (c, f) => {
-    R(c, 7, 20, 2, 6 - f, '#e8a020'); R(c, 13, 20 + f, 2, 6 - f, '#e8a020'); R(c, 6, 25 - f, 4, 1, '#c88010'); R(c, 12, 25, 4, 1, '#c88010');
-    blob(c, 11, 13, 8, 7, '#f4f4fa'); R(c, 5, 14, 11, 5, '#e8e8f0');
-    R(c, 3, 10, 4, 8, '#2a6a3a'); R(c, 2, 16, 4, 4, '#1d4a28'); // coda verde
-    R(c, 9, 1, 6, 8, '#f4f4fa');
-    R(c, 9, 0, 3, 2, '#e8303f'); R(c, 11, 1, 3, 1, '#e8303f'); R(c, 12, 0, 1, 1, '#e8303f');
-    R(c, 15, 4, 3, 2, '#ffd84a'); R(c, 11, 3, 2, 2, '#1a1a1a'); R(c, 9, 7, 2, 2, '#e8303f');
-    R(c, 15, 11, 9, 4, '#2a2a3a'); R(c, 22, 10, 2, 2, '#1a1a24'); R(c, 15, 15, 3, 2, '#5a5a66'); R(c, 18, 12, 2, 1, '#8a8a96'); // mitragliatrice pesante
   });
   // --- NEMICI: CITTÀ INVASA ---------------------------------------------------
   // --- NEMICI: KARAGUASHI -------------------------------------------------------
@@ -2176,17 +2342,9 @@ function buildSprites() {
     R(c, 1, 3 + f, 11, 1, '#c8c8d4'); R(c, 3, 2, 2, 1, '#d62828'); R(c, 8, 2, 2, 1, '#d62828');
     R(c, 4, 3, 1, 1, '#1a1a1a'); R(c, 8, 3, 1, 1, '#1a1a1a');
   });
-  SPR.souschef = spriteSet(24, 28, 2, (c, f) => {
-    R(c, 6, 21, 4, 7 - f, '#44444e'); R(c, 14, 21 + f, 4, 7 - f, '#44444e');
-    R(c, 4, 11, 16, 10, '#f4f4fa'); R(c, 4, 11, 16, 1, '#ffffff'); R(c, 11, 13, 2, 6, '#c8c8d4'); R(c, 4, 16, 16, 1, '#d62828');
-    R(c, 1, 12, 4, 7, '#f4f4fa'); R(c, 19, 12, 4, 7, '#f4f4fa'); R(c, 1, 18, 3, 2, '#f1c27d'); R(c, 20, 18, 3, 2, '#f1c27d');
-    R(c, 20, 14, 4, 2, '#c8c8d4'); R(c, 22, 10, 2, 5, '#9a9aa6'); // mannaietta
-    R(c, 7, 4, 10, 7, '#f1c27d'); R(c, 8, 6, 2, 2, '#1a1a1a'); R(c, 13, 6, 2, 2, '#1a1a1a'); R(c, 9, 9, 6, 1, '#7a4a2a'); R(c, 8, 8, 8, 1, '#5a3a1e');
-    R(c, 6, 0, 12, 4, '#ffffff'); R(c, 5, 3, 14, 1, '#e8e8f0');
-  });
   // Sagome nere per la schermata del titolo
   SPR.sil = {};
-  for (const k of ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'capocameriere', 'maitre', 'cervo', 'lupo', 'orso', 'lupoalfa', 'grandorso', 'serpente', 'calamaro', 'pollo', 'gallo', 'tako', 'scout', 'alienlaser', 'pesante', 'drone', 'hunter', 'gnamzor', 'aiutocuoco', 'coltello', 'piatto', 'souschef', 'chef']) SPR.sil[k] = null;      // le sagome si fanno in buildRpSprites, a sprite pronti
+  for (const k of ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'maitre', 'cervo', 'lupo', 'orso', 'grandorso', 'serpente', 'calamaro', 'pollo', 'tako', 'scout', 'alienlaser', 'pesante', 'drone', 'hunter', 'gnamzor', 'aiutocuoco', 'coltello', 'piatto', 'chef']) SPR.sil[k] = null;      // le sagome si fanno in buildRpSprites, a sprite pronti
 
   // --- PROIETTILI ----------------------------------------------------------
   PSP.soy = [itemSprite(5, 5, c => { R(c, 1, 0, 3, 5, '#5a3418'); R(c, 0, 1, 5, 3, '#5a3418'); R(c, 1, 1, 2, 1, '#8a5a30'); R(c, 3, 3, 1, 1, '#3b2314'); })];
@@ -2220,69 +2378,500 @@ function buildSprites() {
   SHADOW = mk(14, 5, c => { c.globalAlpha = 0.32; blob(c, 7, 2, 6, 2, '#000000'); });
 
   // --- PICKUP --------------------------------------------------------------
-  ISP.tuna = itemSprite(14, 10, c => { R(c, 1, 5, 12, 4, '#f7f3e8'); R(c, 0, 2, 14, 4, '#e74c3c'); R(c, 2, 3, 5, 1, '#f5a0a0'); R(c, 0, 5, 14, 1, '#b8281c'); R(c, 8, 2, 1, 3, '#f5a0a0'); R(c, 1, 8, 12, 1, '#dcd6c6'); });
-  ISP.magnet = itemSprite(12, 12, c => {
-    R(c, 1, 2, 3, 8, '#2a3a2a'); R(c, 8, 2, 3, 8, '#2a3a2a'); R(c, 1, 8, 10, 3, '#2a3a2a'); R(c, 2, 9, 8, 1, '#4a6a4a');
-    R(c, 1, 0, 3, 3, '#e8303f'); R(c, 8, 0, 3, 3, '#e8303f'); R(c, 1, 0, 3, 1, '#ffffff'); R(c, 8, 0, 3, 1, '#ffffff');
-    R(c, 2, 4, 1, 1, '#9ad69a'); R(c, 9, 6, 1, 1, '#9ad69a');
-  });
-  ISP.bomb = itemSprite(12, 13, c => {
-    blob(c, 6, 8, 5, 5, '#2a1a10'); R(c, 5, 1, 2, 3, '#2a1a10'); R(c, 4, 1, 4, 1, '#e8303f');
-    R(c, 3, 7, 6, 4, '#f6f2e6'); R(c, 4, 8, 4, 1, '#c0392b'); R(c, 5, 9, 2, 1, '#222222');
-    R(c, 8, 1, 1, 1, '#ffd84a'); R(c, 9, 0, 1, 1, '#ff7a1a'); R(c, 7, 0, 1, 1, '#ffe066'); R(c, 3, 6, 1, 3, '#5a3a28');
-  });
+  const item = rows => { const m = pxmap(rows); return itemSprite(m.width, m.height, c => c.drawImage(m, 0, 0)); };
+  ISP.tuna = item([            // Tonno XL: un nigiri di tonno grande il doppio
+    '...RRRRRRRRRR...',
+    '.RrrqrrrqrrrrrR.',
+    'RrrqrrrqrrrqrrrR',
+    'RrqrrrqrrrqrrrRR',
+    'RrrrrrrrrrrrrRRR',
+    '.wwwwwwwwwwwwww.',
+    'wWWwwwwwwwwwwwwc',
+    'wWwwwwwwwwwwwwcc',
+    '.wwwwwwwwwwwccc.',
+    '..cccccccccccc..']);
+  ISP.magnet = item([          // Calamita di Nori
+    'WWW......WWW',
+    'WWW......WWW',
+    'rrr......rrr',
+    'rrR......rrR',
+    'NNN......NNN',
+    'NmN......NmN',
+    'NmN......NmN',
+    'NmNN....NNmN',
+    'NmmNNNNNNmmN',
+    '.NmmmmmmmmN.',
+    '..NNmmmmNN..',
+    '....NNNN....']);
+  ISP.bomb = item([            // Bomba di Soia
+    '.......y.y..',
+    '......tyWy..',
+    '.....t..y...',
+    '...BBBBB....',
+    '..BbbbbbBB..',
+    '.BbttbbbbbB.',
+    'BbtbbbbbbbbB',
+    'BbwwwwwwwwbB',
+    'BbwrrwwrrwbB',
+    'BbwwwwwwwwbB',
+    'BbbbbbbbbbbB',
+    '.BbbbbbbbbB.',
+    '..BBBBBBBB..']);
   ISP.coin = [3, 2, 1, 2].map(rx => itemSprite(8, 8, c => { blob(c, 4, 4, rx, 3, '#ffd84a'); if (rx > 1) { R(c, 3, 2, 2, 4, '#d09a10'); R(c, 3, 3, 1, 1, '#fff6b0'); } }));
-  ISP.chicco = itemSprite(12, 16, c => { blob(c, 6, 8, 5, 7, '#ffd84a'); blob(c, 5, 6, 2, 4, '#fff6b0'); R(c, 8, 10, 2, 3, '#d09a10'); R(c, 5, 8, 1, 3, '#ffffff'); });
+  ISP.chicco = item([          // Chicco del Riso Supremo
+    '....yyyy....',
+    '...yhhhyy...',
+    '..yhWWhyyy..',
+    '..yhWhhyyy..',
+    '.yhWhhyyyyY.',
+    '.yhhhyyyyyY.',
+    '.yhhyyyyyyY.',
+    '.yhhyyyyyyY.',
+    '.yhyyyyyyYY.',
+    '.yhyyyyyyYY.',
+    '.yyyyyyyyYY.',
+    '.yyyyyyyYYY.',
+    '..yyyyyYYY..',
+    '..yyyyYYYY..',
+    '...yYYYYY...',
+    '....YYYY....']);
   ISP.cage = itemSprite(14, 15, c => {
     R(c, 1, 13, 12, 2, '#8a6a2a'); R(c, 1, 0, 12, 2, '#d0a030'); R(c, 6, -1 + 1, 2, 1, '#ffd84a');
     blob(c, 7, 9, 4, 3, '#f7f3e8'); R(c, 4, 5, 6, 3, '#f28b4b'); R(c, 5, 7, 1, 1, '#1a1a1a'); R(c, 8, 7, 1, 1, '#1a1a1a'); // sushi dentro
     for (let i = 0; i < 5; i++) R(c, 1 + i * 3, 1, 1, 13, '#ffd84a');
   });
-  ISP.chest = itemSprite(18, 14, c => {
-    blob(c, 9, 9, 8, 5, '#b01818'); R(c, 0, 5, 18, 2, '#ffd84a'); R(c, 1, 3, 16, 3, '#b01818'); R(c, 1, 3, 16, 1, '#e8303f');
-    blob(c, 9, 4, 7, 2, '#f7f3e8'); R(c, 4, 3, 1, 1, '#ffffff'); R(c, 9, 2, 1, 1, '#ffffff'); R(c, 13, 3, 1, 1, '#ffffff');
-    R(c, 12, 0, 1, 4, '#c99a5f'); R(c, 14, 1, 1, 3, '#e0b878'); R(c, 8, 11, 2, 2, '#ffd84a'); R(c, 4, 9, 1, 2, '#ffd84a'); R(c, 13, 9, 1, 2, '#ffd84a');
-  });
+  ISP.chest = item([           // Ciotola Suprema: lacca rossa, bordo d'oro, coperchio col pomello
+    '........yy........',
+    '.......yhhy.......',
+    '.....RRRRRRRR.....',
+    '...RRrrqrrrrrRR...',
+    '..RrrqrrrrrrrrrR..',
+    '.yyyyyyyyyyyyyyyy.',
+    '.yhyhyhyhyhyhyhyY.',
+    'RrrrrrrrrrrrrrrrrR',
+    'RrqrrrryyyyrrrrrRR',
+    '.RrrrrryhhyrrrrRR.',
+    '.RRrrrryyyyrrrRRR.',
+    '..RRrrrrrrrrrRRR..',
+    '...yyyyyyyyyyyy...',
+    '...YYYYYYYYYYYY...']);
 
-  // --- ICONE ARMI E PASSIVI (16x16) ---------------------------------------
-  const ic = (id, fn) => { ICON[id] = mk(16, 16, fn); };
-  ic('soia', c => { R(c, 6, 1, 4, 2, '#e8303f'); R(c, 7, 3, 2, 2, '#5a3a28'); R(c, 4, 5, 8, 10, '#3b2314'); R(c, 5, 8, 6, 4, '#f6f2e6'); R(c, 7, 9, 2, 2, '#c0392b'); R(c, 5, 6, 1, 7, '#7a5a40'); });
-  ic('frusta', c => { for (let i = 0; i < 15; i++) { const y = 6 + Math.round(Math.sin(i * 0.7) * 4); R(c, i, y, 2, 3, '#1a2a1a'); R(c, i, y, 2, 1, '#4a8a4a'); } });
-  ic('bacchette', c => { for (let i = 0; i < 14; i++) { R(c, 1 + i, 2 + i, 2, 1, '#c99a5f'); R(c, 13 - i, 2 + i, 2, 1, '#e0b878'); } R(c, 1, 1, 2, 2, '#8a4a28'); R(c, 13, 1, 2, 2, '#8a4a28'); });
-  ic('wasabi', c => { blob(c, 8, 9, 6, 5, '#3fbf3f'); blob(c, 6, 7, 3, 2, '#9ef29e'); R(c, 8, 1, 1, 4, '#2e7d32'); R(c, 9, 1, 4, 2, '#4ea33f'); R(c, 5, 9, 1, 1, '#0a3a0a'); R(c, 10, 9, 1, 1, '#0a3a0a'); R(c, 7, 11, 2, 1, '#0a3a0a'); });
-  ic('miso', c => { R(c, 2, 9, 12, 4, '#8a4a28'); R(c, 4, 13, 8, 2, '#6a3418'); R(c, 2, 8, 12, 2, '#e08a3a'); R(c, 1, 8, 14, 1, '#f6f2e6'); R(c, 5, 9, 2, 1, '#f6f2e6'); R(c, 9, 9, 2, 1, '#9ad69a'); c.globalAlpha = 0.8; R(c, 5, 2, 1, 5, '#ffffff'); R(c, 8, 1, 1, 6, '#ffffff'); R(c, 11, 3, 1, 4, '#ffffff'); c.globalAlpha = 1; });
-  ic('riso', c => { R(c, 2, 9, 12, 5, '#6a4a2a'); R(c, 4, 14, 8, 1, '#4a3018'); blob(c, 8, 8, 6, 3, '#e8d8b0'); R(c, 5, 6, 1, 1, '#ffffff'); R(c, 9, 5, 1, 1, '#ffffff'); R(c, 11, 7, 1, 1, '#c8b890'); R(c, 7, 2, 2, 1, '#e8303f'); R(c, 6, 1, 4, 1, '#e8303f'); });
-  ic('wpicc', c => { blob(c, 8, 11, 6, 4, '#3fbf3f'); blob(c, 6, 10, 2, 1, '#9ef29e'); R(c, 7, 1, 3, 2, '#ff7a1a'); R(c, 6, 3, 5, 3, '#ff7a1a'); R(c, 7, 4, 3, 3, '#ffd84a'); R(c, 8, 5, 1, 2, '#ffffff'); });
-  ic('te', c => { R(c, 3, 6, 10, 7, '#e8e8f0'); R(c, 3, 6, 10, 2, '#6aa84a'); R(c, 13, 7, 2, 4, '#e8e8f0'); R(c, 4, 13, 8, 1, '#b8b8c8'); c.globalAlpha = 0.8; R(c, 6, 1, 1, 4, '#ffffff'); R(c, 9, 2, 1, 3, '#ffffff'); c.globalAlpha = 1; });
-  ic('salmone', c => { blob(c, 7, 8, 6, 4, '#f28b4b'); R(c, 12, 5, 3, 6, '#d9743a'); R(c, 3, 7, 1, 1, '#111111'); R(c, 6, 5, 1, 7, '#f9b98f'); R(c, 9, 5, 1, 7, '#f9b98f'); R(c, 1, 9, 3, 1, '#c0392b'); });
-  ic('ciotola', c => { R(c, 1, 8, 14, 5, '#2f6fd6'); R(c, 3, 13, 10, 2, '#2558b0'); R(c, 0, 7, 16, 2, '#78b0ff'); R(c, 7, 0, 2, 4, '#ffd84a'); R(c, 6, 2, 4, 1, '#ffd84a'); R(c, 3, 3, 2, 2, '#ffd84a'); R(c, 11, 3, 2, 2, '#ffd84a'); R(c, 5, 10, 2, 1, '#ffffff'); });
-  ic('doro', c => { for (let i = 0; i < 14; i++) { R(c, 1 + i, 2 + i, 2, 1, '#ffd84a'); R(c, 13 - i, 2 + i, 2, 1, '#fff2a0'); } R(c, 1, 1, 2, 2, '#e0b020'); R(c, 13, 1, 2, 2, '#e0b020'); R(c, 7, 7, 2, 2, '#ffffff'); });
-  ic('mochi', c => { blob(c, 8, 9, 6, 5, '#ffffff'); blob(c, 8, 12, 6, 2, '#e8e8f0'); R(c, 4, 9, 2, 1, '#f2b8c6'); R(c, 11, 9, 2, 1, '#f2b8c6'); R(c, 5, 8, 1, 1, '#111111'); R(c, 10, 8, 1, 1, '#111111'); R(c, 7, 10, 2, 1, '#c0392b'); R(c, 3, 13, 10, 1, '#9ad69a'); R(c, 7, 3, 3, 2, '#4ea33f'); });
-  ic('sake', c => { blob(c, 8, 10, 5, 5, '#d8e8f0'); R(c, 7, 1, 2, 7, '#d8e8f0'); R(c, 6, 1, 4, 1, '#b8c8d8'); R(c, 5, 9, 6, 4, '#2b4a9a'); R(c, 7, 10, 2, 2, '#ffffff'); R(c, 5, 8, 1, 5, '#ffffff'); });
-  ic('alga', c => { R(c, 3, 1, 10, 14, '#1a2a1a'); R(c, 4, 3, 8, 1, '#4a8a4a'); R(c, 4, 7, 8, 1, '#4a8a4a'); R(c, 4, 11, 8, 1, '#4a8a4a'); R(c, 3, 1, 10, 1, '#3f6a3f'); R(c, 7, 5, 2, 2, '#f7f3e8'); R(c, 9, 13, 1, 1, '#f7f3e8'); });
-  ic('bott', c => { R(c, 3, 3, 3, 2, '#e8303f'); R(c, 2, 5, 5, 9, '#3b2314'); R(c, 3, 8, 3, 3, '#f6f2e6'); R(c, 9, 5, 3, 2, '#e8303f'); R(c, 8, 7, 5, 8, '#5a3418'); R(c, 9, 10, 3, 3, '#f6f2e6'); R(c, 13, 1, 1, 3, '#ffd84a'); R(c, 12, 2, 3, 1, '#ffd84a'); });
-  ic('zenzero', c => { blob(c, 8, 8, 6, 5, '#f6c8d8'); blob(c, 8, 8, 4, 3, '#fae0ea'); R(c, 3, 6, 2, 1, '#f6c8d8'); R(c, 11, 10, 2, 1, '#f6c8d8'); R(c, 5, 5, 1, 1, '#e89ab8'); R(c, 10, 11, 1, 1, '#e89ab8'); });
-  ic('tempura', c => { blob(c, 7, 9, 6, 5, '#e8b84a'); R(c, 2, 6, 3, 3, '#e8b84a'); R(c, 10, 11, 4, 3, '#e8b84a'); R(c, 4, 7, 3, 2, '#f6d888'); R(c, 8, 11, 2, 2, '#c89432');
-    R(c, 9, 2, 3, 3, '#e8506a'); R(c, 11, 1, 3, 3, '#e8506a'); R(c, 12, 2, 1, 1, '#f28ba0'); R(c, 1, 2, 1, 2, '#ff7a1a'); R(c, 3, 1, 1, 1, '#ffd84a'); });
-  ic('razzo', c => { for (let a = 0; a < 7; a++) { const an = -0.6 + a * 0.33, x = Math.round(8 + Math.cos(an - 1.57) * 6), y = Math.round(9 + Math.sin(an - 1.57) * 5);
-    R(c, x, y, 2, 2, a % 2 ? '#8fd3ff' : '#ffffff'); }
-    R(c, 6, 8, 4, 4, '#f7f3e8'); R(c, 6, 6, 4, 3, '#f28b4b'); R(c, 12, 11, 3, 2, '#5ef05e'); R(c, 13, 13, 2, 2, '#5ef05e'); });
-  ic('sesamo', c => { R(c, 2, 2, 3, 2, '#5a5a70'); R(c, 7, 1, 3, 2, '#5a5a70'); R(c, 11, 3, 3, 2, '#5a5a70');
-    for (const p of [[3, 6], [6, 8], [9, 6], [12, 9], [4, 11], [8, 12], [11, 13], [6, 5], [13, 5]]) { R(c, p[0], p[1], 2, 3, '#f6ecd8'); R(c, p[0], p[1], 1, 1, '#ffffff'); } });
-  ic('edamame', c => { blob(c, 8, 8, 6, 6, '#3fa84a'); blob(c, 8, 8, 5, 5, '#5ec968'); blob(c, 5, 6, 2, 2, '#2e8a3a'); blob(c, 9, 6, 2, 2, '#2e8a3a'); blob(c, 7, 10, 2, 2, '#2e8a3a'); R(c, 6, 3, 1, 2, '#2e8a3a'); R(c, 10, 11, 1, 2, '#2e8a3a'); });
-  // Evoluzioni: icona dell'arma con cornice dorata e scintille
-  const evo = (id, base, tint) => { ICON[id] = mk(16, 16, c => {
-    c.drawImage(ICON[base], 0, 0);
-    if (tint) { c.globalCompositeOperation = 'source-atop'; c.globalAlpha = 0.35; c.fillStyle = tint; c.fillRect(0, 0, 16, 16); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; }
-    R(c, 0, 0, 4, 1, '#ffd84a'); R(c, 0, 0, 1, 4, '#ffd84a'); R(c, 12, 15, 4, 1, '#ffd84a'); R(c, 15, 12, 1, 4, '#ffd84a');
-    R(c, 13, 0, 1, 3, '#fff6b0'); R(c, 12, 1, 3, 1, '#fff6b0'); R(c, 1, 13, 1, 2, '#fff6b0'); R(c, 0, 14, 3, 1, '#fff6b0');
-  }); };
-  evo('fiume', 'soia', '#4aa0ff'); evo('tempesta', 'bacchette', '#ffd84a'); evo('nucleare', 'wasabi', '#ff7a1a');
-  evo('zuppa', 'miso', '#ff4fd8'); evo('marea', 'frusta', '#6a6aff'); evo('scudo', 'razzo', '#8fd3ff');
-  ic('lock', c => { R(c, 4, 7, 8, 7, '#8a8a9a'); R(c, 5, 3, 1, 5, '#8a8a9a'); R(c, 10, 3, 1, 5, '#8a8a9a'); R(c, 5, 2, 6, 1, '#8a8a9a'); R(c, 7, 9, 2, 3, '#2a2a3a'); });
-  ic('moneta', c => { blob(c, 8, 8, 6, 6, '#ffd84a'); blob(c, 8, 8, 4, 4, '#e0b020'); R(c, 6, 5, 4, 6, '#ffd84a'); R(c, 7, 6, 1, 2, '#fff6b0'); });
-  ic('cuore', c => { R(c, 2, 3, 4, 3, '#e8303f'); R(c, 10, 3, 4, 3, '#e8303f'); R(c, 1, 4, 14, 4, '#e8303f'); R(c, 3, 8, 10, 2, '#e8303f'); R(c, 5, 10, 6, 2, '#e8303f'); R(c, 7, 12, 2, 1, '#e8303f'); R(c, 3, 4, 2, 2, '#ff8a8a'); });
-  ic('skull', c => { blob(c, 8, 6, 6, 5, '#f6f2e6'); R(c, 4, 10, 8, 4, '#f6f2e6'); R(c, 4, 5, 3, 3, '#1a1a1a'); R(c, 9, 5, 3, 3, '#1a1a1a'); R(c, 7, 9, 2, 2, '#1a1a1a'); R(c, 5, 13, 1, 2, '#1a1a1a'); R(c, 7, 13, 1, 2, '#1a1a1a'); R(c, 10, 13, 1, 2, '#1a1a1a'); });
+  // --- ICONE DI ARMI, PASSIVI ED EVOLUZIONI (16x16: 14x14 di disegno + contorno) ---------------
+  const ic = (id, rows) => { ICON[id] = fx16(Array.isArray(rows) ? pxmap(rows) : mk(14, 14, rows), -1); };
+  // ARMI
+  ic('soia', [                 // bottiglietta col tappo rosso a due beccucci
+    '....rrrrrr....',
+    '...rrqrrrRr...',
+    '....rrrrRR....',
+    '.....AAAA.....',
+    '....AAbbAA....',
+    '...AbbbbbbA...',
+    '..AbtbbbbbbA..',
+    '..AbtwwwwwbA..',
+    '..AbtwrrrwbA..',
+    '..AbtwwwwwbA..',
+    '..AbtbbbbbbA..',
+    '..AbbbbbbbBA..',
+    '..AbBBBBBBBA..',
+    '...AAAAAAAA...']);
+  ic('frusta', [               // frusta di nori a metà schiocco, manico di legno
+    '..............',
+    '......NNNNN.W.',
+    '....NNLLLLLNN.',
+    '...NLLLNNNNLLN',
+    '..NLLNN....NLN',
+    '..NLN.......NN',
+    '.NLLN....W...N',
+    '.NLN..........',
+    '.NLN..........',
+    '.NLLN.........',
+    '..HLN.........',
+    '.HdDD.........',
+    '.HdD..........',
+    '.dDD..........']);
+  ic('bacchette', c => {       // due bacchette incrociate, punta laccata di rosso
+    pxline(c, 12, 1, 1, 12, '#b98a4f', 2); pxline(c, 12, 1, 10, 3, '#8a1420', 2);
+    pxline(c, 1, 1, 12, 12, '#d9aa6f', 2); pxline(c, 1, 1, 3, 3, '#e8303f', 2); pxline(c, 2, 1, 12, 11, '#f0c890', 1);
+  });
+  ic('wasabi', [               // pallina di wasabi con la miccia accesa
+    '.........y.y..',
+    '.........yWy..',
+    '........t.y...',
+    '.......t......',
+    '....GggggG....',
+    '..GggllllggG..',
+    '.GgllggggggGG.',
+    '.GglggggggggG.',
+    '.GgKKggggKKgG.',
+    '.GggKKggKKggG.',
+    '.GggggggggggG.',
+    '.GGgggKKgggGG.',
+    '..GGggggggGG..',
+    '....GGGGGG....']);
+  ic('miso', [                 // ciotola di zuppa fumante, tofu e cipollotto
+    '...W.....W....',
+    '....W...W.....',
+    '...W.....W....',
+    '....W...W.....',
+    '..............',
+    '.RRRRRRRRRRRR.',
+    'RrFFFFFFFFFFrR',
+    'RrFwwFFFFlFFrR',
+    'RrFwwFFlFFFFrR',
+    '.RrFFFFFFFFrR.',
+    '.RRrrrrrrrrRR.',
+    '..RRrrrrrrRR..',
+    '....kkkkkk....',
+    '...kkkkkkkk...']);
+  ic('zenzero', [              // fetta di zenzero rosa a forma di boomerang
+    '..MMMM........',
+    '.MEEEMMM......',
+    '.MEMMMMMMM....',
+    '..MMMMEEMMM...',
+    '....MMMMEMMM..',
+    '......MMMEMMM.',
+    '.......MMEEMM.',
+    '.......MMEEMe.',
+    '......MMMEMMe.',
+    '....MMMMEMMe..',
+    '..MMMMEEMMe...',
+    '.MEMMMMMee....',
+    '.MEEEMMe......',
+    '..MMMee.......']);
+  ic('edamame', c => {         // baccello con i suoi tre fagioli
+    pxline(c, 2, 10, 10, 2, '#3fa84a', 3);
+    for (const p of [[3, 10], [7, 6], [11, 3]]) blob(c, p[0], p[1], 3, 3, '#3fa84a');
+    for (const p of [[3, 10], [7, 6], [11, 3]]) { blob(c, p[0], p[1], 2, 2, '#7ad878'); R(c, p[0] - 1, p[1] - 1, 1, 1, '#c8f5b0'); R(c, p[0] + 1, p[1] + 1, 1, 1, '#3fa84a'); }
+    R(c, 0, 12, 2, 2, '#237a34'); R(c, 13, 0, 1, 2, '#237a34'); R(c, 12, 0, 1, 1, '#237a34');
+  });
+  ic('sesamo', [               // nuvola scura da cui piovono semi
+    '....00000.....',
+    '..000000000...',
+    '.0000000000000',
+    '00099999990000',
+    '.999999999999.',
+    '..9999999999..',
+    '..............',
+    '..8...8....8..',
+    '..8.8.8..8.8..',
+    '....8....8....',
+    '.8.....8.....8',
+    '.8..8..8..8..8',
+    '....8.....8...',
+    '..............']);
+  ic('tempura', [              // gambero in pastella con la coda rossa, già scintillante
+    '..........rr.r',
+    '.........rrrrr',
+    '........jrrRr.',
+    '......jjxjrR..',
+    '.....jxxjjjR..',
+    '....jxxjjjJ...',
+    '...jxxjjjJJ...',
+    '..jxxjjjjJ....',
+    '..jxjjjjJJ....',
+    '.jxjjjjJJ.....',
+    '.jjjjjJJ...y..',
+    '.jjjJJJ...yWy.',
+    '..JJJ......y..',
+    '..............']);
+  ic('razzo', [                // barriera ad arco che rimanda indietro il colpo
+    '.....IiiiI....',
+    '...IiiWWiiiI..',
+    '..IiWW...IiiI.',
+    '.IiW.......I..',
+    '.IiW..........',
+    'IiW......y....',
+    'IiW.......yy..',
+    'IiW...yyyyyyy.',
+    'IiW.......yy..',
+    'IiW......y....',
+    '.IiW..........',
+    '.IiW.......I..',
+    '..IiWW...IiiI.',
+    '...IiiiiiiiI..']);
+  // PASSIVI
+  ic('riso', [                 // ciotola di riso integrale col cuore
+    '..........r.r.',
+    '....1111..rrr.',
+    '..11111111.r..',
+    '.1112111211...',
+    '.111111111111.',
+    '1121111211121.',
+    'tttttttttttttt',
+    '33333333333334',
+    '.333333333334.',
+    '.333333333344.',
+    '..3333333344..',
+    '...33333344...',
+    '....444444....',
+    '....444444....']);
+  ic('wpicc', [                // wasabi con la fiamma
+    '......f.......',
+    '.....ff..f....',
+    '.....fFf.f....',
+    '....ffFFff....',
+    '....fFyyFf....',
+    '....fFyhFf....',
+    '.....fyyf.....',
+    '....GggggG....',
+    '...GgllggGG...',
+    '..GgllgggggG..',
+    '..GggggglggG..',
+    '.GgglggggggGG.',
+    '.GggggggggggG.',
+    '..GGGGGGGGGG..']);
+  ic('te', [                   // tazza di tè verde fumante
+    '....W....W....',
+    '.....W....W...',
+    '....W....W....',
+    '..............',
+    '..ssssssssss..',
+    '.sZzzzzzzzzZs.',
+    '.szzzllzzzzzs.',
+    '.ssZzzzzzzZsS.',
+    '.sWsssssssssS.',
+    '.uuuuuuuuuuuU.',
+    '.sWsssssssssS.',
+    '..ssssssssSS..',
+    '..sssssssSSS..',
+    '...SSSSSSSS...']);
+  ic('salmone', [              // salmone che guizza
+    '..............',
+    '..............',
+    '......ooo.....',
+    'O...ooooooo...',
+    'OO.oopppooooo.',
+    'OOooppooooKoo.',
+    'OOOooooooooooo',
+    'OOoopppppooop.',
+    'OO.ooppppooo..',
+    'O...oooooo....',
+    '......ooO.....',
+    '..............',
+    '..............',
+    '..............']);
+  ic('ciotola', [              // ciotola grande bianca e blu
+    '..............',
+    '..aaaaaaaaaa..',
+    '.aUUUUUUUUUUa.',
+    'aaUUUUUUUUUUaa',
+    'AaaUUUUUUUUaaA',
+    'uAAaaaaaaaaAAu',
+    'uuuuuuuuuuuuuu',
+    'uWuuWuuWuuWuuU',
+    '.uuuuuuuuuuuU.',
+    '.uuuuuuuuuuUU.',
+    '..uuuuuuuuUU..',
+    '...uuuuuuUU...',
+    '....UUUUUU....',
+    '...UUUUUUUU...']);
+  ic('doro', c => {            // bacchette d'oro che pizzicano un chicco
+    pxline(c, 13, 3, 4, 11, '#d0901a', 2); pxline(c, 11, 0, 2, 9, '#ffd84a', 2); pxline(c, 11, 0, 3, 8, '#fff6b0', 1);
+    R(c, 0, 9, 4, 4, '#f7f3e8'); R(c, 1, 8, 2, 6, '#f7f3e8'); R(c, 1, 9, 1, 2, '#ffffff'); R(c, 3, 12, 1, 1, '#dcd6c6');
+    R(c, 12, 9, 1, 3, '#fff6b0'); R(c, 11, 10, 3, 1, '#fff6b0');
+  });
+  ic('mochi', [                // mochi morbido e sorridente, con un cuoricino
+    '..........q.q.',
+    '..........qrq.',
+    '....wwwww..q..',
+    '..wwWWwwwww...',
+    '.wwWWwwwwwwww.',
+    '.wWwwwwwwwwww.',
+    'wwwKwwwwwKwwww',
+    'wwwKwwwwwKwwwc',
+    'wMMwwKwKwwMMwc',
+    'wwwwwwKwwwwwcc',
+    '.wwwwwwwwwwcc.',
+    '.ZcccccccccZz.',
+    '..ZZzzzzzzZZ..',
+    '..............']);
+  ic('sake', [                 // fiaschetta di sake con la stella della fortuna
+    '....ssss......',
+    '....sWsS......',
+    '.....sS....y..',
+    '.....sS...yhy.',
+    '....sWsS...y..',
+    '...sWWssS.....',
+    '..sWWssssS....',
+    '.sWWssssssS.y.',
+    '.sWsssssssS...',
+    '.uuuuuuuuuU...',
+    '.uauuuuuuUU...',
+    '.sWsssssssS...',
+    '..sssssssSS...',
+    '...SSSSSSS....']);
+  ic('alga', [                 // scudo di alga croccante
+    '..............',
+    '.LLLLLLLLLLLL.',
+    '.LNNNNNNNNNNL.',
+    '.LNmmmmmmmmNL.',
+    '.LNmmmwwmmmNL.',
+    '.LNmmwWwwmmNL.',
+    '.LNmmwwwwmmNL.',
+    '.LNmmmwwmmmNL.',
+    '..LNmmmmmmNL..',
+    '..LNmmmmmmNL..',
+    '...LNmmmmNL...',
+    '....LNmmNL....',
+    '.....LNNL.....',
+    '......LL......']);
+  ic('bott', [                 // una bottiglietta in più
+    '..........yy..',
+    '..........yy..',
+    '........yyyyyy',
+    '..rrrr..yyyyYY',
+    '..rqrR....yY..',
+    '...AA.....YY..',
+    '..AbbA........',
+    '.AbbbbA.......',
+    '.AtwwbA.......',
+    '.AtwrbA.......',
+    '.AtwwbA.......',
+    '.AbbbbA.......',
+    '.AbBBBA.......',
+    '..AAAA........']);
+  // EVOLUZIONI
+  ic('fiume', [                // Fiume di Soia: la bottiglia tra le onde
+    '.....rrrr.....',
+    '....rrqrRr....',
+    '......AA......',
+    '....AAbbAA....',
+    '...AbtbbbbA...',
+    '...AbtwrwbA...',
+    '...AbbbbbBA...',
+    '....AAAAAA....',
+    '.ww...ww...ww.',
+    'wttw.wttw.wttw',
+    'tbbtwtbbtwtbbt',
+    'bbbbtbbbbtbbbb',
+    'bttbbbttbbbttb',
+    'BBbbBBBbbBBBbb']);
+  ic('tempesta', c => {        // Tempesta di Bacchette: bacchette d'oro nel vortice
+    pxline(c, 11, 2, 2, 11, '#d0901a', 2); pxline(c, 2, 2, 11, 11, '#ffd84a', 2); pxline(c, 3, 2, 11, 10, '#fff6b0', 1);
+    for (const p of [[5, 0], [6, 0], [7, 0], [8, 1], [13, 5], [13, 6], [13, 7], [12, 8], [8, 13], [7, 13], [6, 13], [5, 12], [0, 8], [0, 7], [0, 6], [1, 5]]) R(c, p[0], p[1], 1, 1, '#8fd3ff');
+    R(c, 9, 1, 1, 1, '#ffffff'); R(c, 12, 9, 1, 1, '#ffffff'); R(c, 4, 12, 1, 1, '#ffffff'); R(c, 1, 4, 1, 1, '#ffffff');
+  });
+  ic('nucleare', [             // Wasabi Nucleare: il fungo
+    '....gggggg....',
+    '..gglllllggg..',
+    '.gllyyggglllg.',
+    'glyygggggggyGg',
+    'gggggggggggGGg',
+    '.GggGGggGGgGG.',
+    '..GG.gggg.GG..',
+    '.....glgG.....',
+    '.ll..glgG..ll.',
+    '..llllllGlll..',
+    '...ggglggGG...',
+    '..gggllgggGG..',
+    '.GggggggggggG.',
+    '..............']);
+  ic('zuppa', [                // Zuppa dell'Eternità: ciotola d'oro che cura
+    '....qq.qq.....',
+    '....rrrrr.....',
+    '.....rrr......',
+    '......r.......',
+    '..............',
+    '.yyyyyyyyyyyy.',
+    'yhMMMMMMMMMMhy',
+    'yhMEEMMMMEMMhY',
+    'yhMMMMEMMMMMhY',
+    '.yhMMMMMMMMhY.',
+    '.yyhhhhhhhhYY.',
+    '..yyyyyyyyYY..',
+    '....YYYYYY....',
+    '...YYYYYYYY...']);
+  ic('marea', [                // Marea Nera: l'onda di nori
+    '..............',
+    '.....WWWW.....',
+    '...WWNNNNWW...',
+    '..WNNLLNNNNW.W',
+    '.WNLLNNNNNNNW.',
+    '.NNLNNNmWWNNNW',
+    'NNLNNNmW..WNN.',
+    'NNNNNmW....WN.',
+    'NLNNNmm.....W.',
+    'NNNNNNmm.....m',
+    'NLNNNNNmmmmmmm',
+    'NNNNLLNNNNLLNm',
+    'mNNNNNNNNNNNNm',
+    'mmmmmmmmmmmmmm']);
+  ic('scudo', [                // Scudo del Riso Supremo: il chicco d'oro nella barriera
+    '....iiiiii....',
+    '..iiaaaaaaii..',
+    '.iaa......aai.',
+    '.ia...yy...ai.',
+    'ia...yhhy...ai',
+    'ia..yhWhyy..ai',
+    'ia..yhhyyy..ai',
+    'ia..yhyyyY..ai',
+    'ia..yyyyYY..ai',
+    'ia...yyYY...ai',
+    '.ia...YY...ai.',
+    '.iaa......aai.',
+    '..iiaaaaaaii..',
+    '....iiiiii....']);
+  // VARIE
+  ic('lock', [
+    '..............',
+    '....SSSSSS....',
+    '...SssssssS...',
+    '..Ss......sS..',
+    '..Ss......sS..',
+    '..Ss......sS..',
+    '.yyyyyyyyyyyy.',
+    '.yhhhhhhhhhyY.',
+    '.yhyyyKKyyyyY.',
+    '.yhyyKKKKyyyY.',
+    '.yhyyyKKyyyyY.',
+    '.yhyyyKKyyyyY.',
+    '.yyyyyyyyyyyY.',
+    '.YYYYYYYYYYYY.']);
+  ic('moneta', [               // Moneta di Riso: il chicco al centro
+    '....yyyyyy....',
+    '..yyhhhhhhyy..',
+    '.yhhyyyyyyyyY.',
+    '.yhyyywwyyyyY.',
+    'yhyyywWwwyyyyY',
+    'yhyyywWwwyyyyY',
+    'yhyyywwwwyyyyY',
+    'yhyyywwwcyyyyY',
+    'yhyyywwccyyyYY',
+    'yyyyyywcyyyyYY',
+    '.yyyyyyyyyyYY.',
+    '.yyyyyyyyyYYY.',
+    '..yyYYYYYYYY..',
+    '....YYYYYY....']);
+  ic('cuore', [
+    '..............',
+    '..rrr....rrr..',
+    '.rqqrr..rrrrr.',
+    'rqWqrrrrrrrrrr',
+    'rqqrrrrrrrrrrr',
+    'rrrrrrrrrrrrrR',
+    'rrrrrrrrrrrrRR',
+    '.rrrrrrrrrrRR.',
+    '..rrrrrrrrRR..',
+    '...rrrrrrRR...',
+    '....rrrrRR....',
+    '.....rrRR.....',
+    '......RR......',
+    '..............']);
+  ic('skull', [
+    '..............',
+    '...wwwwwwww...',
+    '..wwWWwwwwww..',
+    '.wwWwwwwwwwwc.',
+    '.wwwwwwwwwwwc.',
+    '.wKKKwwwwKKKc.',
+    '.wKKKwwwwKKKc.',
+    '.wwKKwKKwKKwc.',
+    '.wwwwwKKwwwcc.',
+    '..wwwwwwwwcc..',
+    '...wKwKwKwc...',
+    '...wKwKwKwc...',
+    '...wwwwwwcc...',
+    '..............']);
   buildExtraSprites();
 }
 // --- Sprite di servizio: ombre, aloni, bacchette in 32 orientamenti, mini-sushi alleati ---
@@ -2482,8 +3071,8 @@ const pl = {
 // --- PERSONAGGI (Fase 1: solo Giri è giocabile) --------------------------------
 const CHARS = [
   { id: 'giri',     name: 'GIRI',         sub: 'NIGIRI AL SALMONE',  weapon: 'soia',      bonus: 'EQUILIBRATO',                 hp: 1.0,  spd: 1.0,  dmg: 1.0, area: 1.0, phase: 1 },
-  { id: 'onigiri',  name: 'ONIGIRI',      sub: 'IL VECCHIO SAGGIO',  weapon: 'miso',      bonus: 'LENTO MA RESISTENTE',         hp: 1.4,  spd: 0.85, dmg: 1.0, area: 1.0, phase: 2 },
-  { id: 'maki',     name: 'MAKI',         sub: 'ROTOLINO NERVOSO',   weapon: 'bacchette', bonus: 'VELOCISSIMO MA FRAGILE',      hp: 0.75, spd: 1.3,  dmg: 1.0, area: 1.0, phase: 3 },
+  { id: 'onigiri',  name: 'ONIGIRI',      sub: 'IL VECCHIO SAGGIO',  weapon: 'miso',      bonus: 'LENTO MA RESISTENTE',         hp: 1.5,  spd: 0.85, dmg: 1.0, area: 1.0, phase: 2, def: 0.75 },
+  { id: 'maki',     name: 'MAKI',         sub: 'ROTOLINO NERVOSO',   weapon: 'bacchette', bonus: 'VELOCISSIMO, SCHIVA 1 SU 4',  hp: 0.85, spd: 1.3,  dmg: 1.0, area: 1.0, phase: 3, dashCd: 0.55, wlv: 3, dodge: 0.25 },
   { id: 'tempura',  name: 'TEMPURA',      sub: 'GAMBERO ESAGITATO',  weapon: 'tempura',   bonus: 'PIÙ DANNO AD AREA',           hp: 1.0,  spd: 1.0,  dmg: 1.0, area: 1.25, phase: 4 },
   { id: 'supreme',  name: 'SUPREME GIRI', sub: 'RISO DORATO',        weapon: 'soia',      bonus: 'TUTTE LE STATISTICHE SU',     hp: 1.2,  spd: 1.1,  dmg: 1.15, area: 1.1, phase: 5 },
 ];
@@ -2493,7 +3082,7 @@ const charUnlocked = i => Save.d.chars[i] || (i >= 1 && i <= 3 && Save.d.stages[
 // --- STAGE: timeline dei nemici (tempi in secondi per uno stage da 900 s) ------
 const STAGES = [
   { id: 'citta', name: 'CITTÀ', sub: 'LA FUGA DAL KARAGUASHI', music: 'city', boss: 'maitre',
-    bossName: 'IL MAÎTRE FURIOSO', bossSub: 'NESSUNO RESTA SENZA CONTO!', miniType: 'capocameriere', firstWave: 'cittadino', phase: 1,
+    bossName: 'IL MAÎTRE FURIOSO', bossSub: 'NESSUNO RESTA SENZA CONTO!', firstWave: 'cittadino', phase: 1,
     spawns: [
       { type: 'cittadino', a: 0,   b: 900, r0: 0.8,  r1: 6.8 },
       { type: 'cameriere', a: 80,  b: 900, r0: 0.14, r1: 3.0 },
@@ -2512,10 +3101,10 @@ const STAGES = [
       { t: 800, k: 'line', type: 'piccione',  n: 36 }, { t: 840, k: 'ring', type: 'cameriere', n: 36 },
     ],
     minis: [150, 300, 450, 600, 750],
-    miniNames: ['CAPOCAMERIERE', 'CAPOCAMERIERE II', 'CAPOCAMERIERE III', 'CAPOCAMERIERE IV', 'CAPOCAMERIERE V'],
+    miniTypes: ['capo', 'repiccione', 'gattara', 'buttafuori', 'critico'], crowd: [12, 120], tough: 0.8,
   },
   { id: 'risaia', name: 'RISAIA DI MONTAGNA', sub: 'LA FUGA CONTINUA SUI MONTI', music: 'risaia', boss: 'grandorso',
-    bossName: 'IL GRANDE ORSO DELLA RISAIA', bossSub: 'QUESTO RISO È MIO!', miniType: 'lupoalfa', firstWave: 'cervo', phase: 2,
+    bossName: 'IL GRANDE ORSO DELLA RISAIA', bossSub: 'QUESTO RISO È MIO!', firstWave: 'cervo', phase: 2,
     spawns: [
       { type: 'cervo', a: 0,   b: 900, r0: 0.4,  r1: 5.2 },
       { type: 'lupo',  a: 70,  b: 900, r0: 0.2,  r1: 4.4 },
@@ -2531,10 +3120,10 @@ const STAGES = [
       { t: 800, k: 'line', type: 'lupo',  n: 32 }, { t: 840, k: 'ring', type: 'lupo',  n: 36 },
     ],
     minis: [150, 300, 450, 600, 750],
-    miniNames: ['LUPO ALFA', 'LUPO ALFA II', 'LUPO ALFA III', 'LUPO ALFA IV', 'LUPO ALFA V'],
+    miniTypes: ['lupoalfa', 'cervoreale', 'spaventa', 'contadino', 'lupabianca'], crowd: [8, 125],
   },
   { id: 'vulcano', name: 'ISOLA DEL VULCANO', sub: 'SABBIA, LAVA E POLLI ARMATI', music: 'vulcano', boss: 'tako',
-    bossName: 'TAKO INFERNO', bossSub: 'OGGI SI FRIGGE, PICCOLO NIGIRI!', miniType: 'gallo', firstWave: 'serpente', hazards: true, phase: 3,
+    bossName: 'TAKO INFERNO', bossSub: 'OGGI SI FRIGGE, PICCOLO NIGIRI!', firstWave: 'serpente', hazards: true, phase: 3,
     spawns: [
       { type: 'serpente', a: 0,   b: 900, r0: 0.35, r1: 5.8 },
       { type: 'calamaro', a: 80,  b: 900, r0: 0.12, r1: 2.2 },
@@ -2550,10 +3139,10 @@ const STAGES = [
       { t: 800, k: 'line', type: 'pollo',    n: 26 }, { t: 840, k: 'ring', type: 'serpente', n: 36 },
     ],
     minis: [150, 300, 450, 600, 750],
-    miniNames: ['GALLO MITRAGLIERE', 'GALLO MITRAGLIERE II', 'GALLO MITRAGLIERE III', 'GALLO MITRAGLIERE IV', 'GALLO MITRAGLIERE V'],
+    miniTypes: ['gallo', 'cobra', 'gallina', 'golem', 'sciamano'], crowd: [6, 70], bite: 0.8, tough: 0.6,
   },
   { id: 'invasa', name: 'CITTÀ INVASA', sub: 'GLI ALIENI HANNO PRENOTATO', music: 'invasa', boss: 'gnamzor',
-    bossName: 'IMPERATORE GNAM-ZOR', bossSub: 'IL BUFFET GALATTICO È SERVITO!', miniType: 'hunter', firstWave: 'scout', hazards: true, phase: 4,
+    bossName: 'IMPERATORE GNAM-ZOR', bossSub: 'IL BUFFET GALATTICO È SERVITO!', firstWave: 'scout', hazards: true, phase: 4,
     spawns: [
       { type: 'scout',      a: 0,   b: 900, r0: 0.8,  r1: 4.6 },
       { type: 'alienlaser', a: 70,  b: 900, r0: 0.12, r1: 1.7 },
@@ -2570,15 +3159,16 @@ const STAGES = [
       { t: 800, k: 'ring', type: 'alienlaser', n: 18 }, { t: 840, k: 'ring', type: 'scout',      n: 40 },
     ],
     minis: [150, 300, 450, 600, 750],
-    miniNames: ['SUSHI HUNTER', 'SUSHI HUNTER II', 'SUSHI HUNTER III', 'SUSHI HUNTER IV', 'SUSHI HUNTER V'],
+    miniTypes: ['hunter', 'ufo', 'dronemadre', 'generale', 'ambasciatore'], crowd: [8, 90], bite: 0.9, tough: 0.7,
   },
   { id: 'karaguashi', name: 'KARAGUASHI', sub: 'LA RESA DEI CONTI FINALE', music: 'karaguashi', boss: 'chef',
-    bossName: 'CHEF KARAGUASHI', bossSub: 'NESSUN SUSHI LASCIA LA MIA CUCINA!', miniType: 'souschef', firstWave: 'cameriere', hazards: true, phase: 5,
+    bossName: 'CHEF KARAGUASHI', bossSub: 'NESSUN SUSHI LASCIA LA MIA CUCINA!', firstWave: 'cameriere', hazards: true, phase: 5,
     cages: [80, 200, 320, 440, 560, 680],
     spawns: [
       { type: 'aiutocuoco', a: 0,   b: 900, r0: 0.3,  r1: 3.8 },
       { type: 'cameriere',  a: 0,   b: 900, r0: 0.15, r1: 1.8 },
       { type: 'coltello',   a: 90,  b: 900, r0: 0.2,  r1: 2.4 },
+      { type: 'ratto',      a: 50,  b: 900, r0: 0.15, r1: 1.8 },
       { type: 'piatto',     a: 120, b: 900, r0: 0.15, r1: 2.0 },
       { type: 'lupo',       a: 200, b: 900, r0: 0.1,  r1: 1.4 },
       { type: 'calamaro',   a: 300, b: 900, r0: 0.08, r1: 1.1 },
@@ -2595,7 +3185,7 @@ const STAGES = [
       { t: 800, k: 'line', type: 'scout',      n: 28 }, { t: 840, k: 'ring', type: 'aiutocuoco', n: 40 },
     ],
     minis: [150, 300, 450, 600, 750],
-    miniNames: ['SOUS CHEF', 'SOUS CHEF II', 'SOUS CHEF III', 'SOUS CHEF IV', 'SOUS CHEF V'],
+    miniTypes: ['souschef', 'reratto', 'tonno', 'lavapiatti', 'mannaia'], crowd: [10, 125], tough: 0.9,
   },
 ];
 
@@ -2615,7 +3205,7 @@ function initPools() {
   for (let i = 0; i < CFG.maxNums; i++) NUM.push({ alive: false, x: 0, y: 0, vy: 0, life: 0, val: -1, txt: '', col: '#fff' });
 }
 function clearPools() {
-  for (const a of [E, PR, GEM, PUP, PART, FX, NUM, POIS, ALLY]) for (let i = 0; i < a.length; i++) a[i].alive = false;
+  for (const a of [E, PR, GEM, PUP, PART, FX, NUM, POIS, ALLY, ZN]) for (let i = 0; i < a.length; i++) a[i].alive = false;
 }
 let uidCounter = 1, prCursor = 0, partCursor = 0, fxCursor = 0, numCursor = 0, gemCursor = 0, eCursor = 0;
 
@@ -3744,7 +4334,7 @@ const PASSIVES = {
   salmone: { name: 'SALMONE FRESCO',   icon: 'salmone', max: 5, desc: '+6% VELOCITÀ' },
   ciotola: { name: 'CIOTOLA GRANDE',   icon: 'ciotola', max: 5, desc: '+10% AREA ATTACCHI' },
   doro:    { name: "BACCHETTE D'ORO",  icon: 'doro',    max: 5, desc: '+25% RAGGIO CHICCHI' },
-  mochi:   { name: 'MOCHI MORBIDO',    icon: 'mochi',   max: 5, desc: '+0.25 VITA AL SECONDO' },
+  mochi:   { name: 'MOCHI MORBIDO',    icon: 'mochi',   max: 5, desc: '+0.2 VITA AL SECONDO' },
   sake:    { name: 'SAKE DEL DESTINO', icon: 'sake',    max: 5, desc: '+10% FORTUNA' },
   alga:    { name: 'ALGA CROCCANTE',   icon: 'alga',    max: 5, desc: '-1 DANNO SUBITO' },
   bott:    { name: 'BOTTIGLIETTA EXTRA', icon: 'bott',  max: 2, desc: '+1 PROIETTILE' },
@@ -3760,7 +4350,7 @@ function recalcP() {
   P.spd = (1 + 0.06 * L('salmone') + 0.04 * Save.up('spd')) * ch.spd;
   P.area = (1 + 0.1 * L('ciotola')) * ch.area;
   P.mag = 1 + 0.25 * L('doro') + 0.15 * Save.up('mag');
-  P.reg = 0.25 * L('mochi') + 0.2 * Save.up('reg');
+  P.reg = 0.2 * L('mochi') + 0.1 * Save.up('reg');
   P.luck = 0.1 * L('sake') + 0.05 * Save.up('luck');
   P.armor = L('alga');
   P.amt = L('bott');
@@ -3863,7 +4453,8 @@ function evolveWeapon(w) {
 }
 
 // Fuoco delle armi -------------------------------------------------------------
-const PK_SOY = 1, PK_BOMB = 2, PK_CHOP = 3, PK_PLATE = 4, PK_GING = 5, PK_EDA = 6, PK_FIRE = 7, PK_PELLET = 8, PK_SES = 9, PK_TEMP = 10, PK_LASER = 11;
+const PK_SOY = 1, PK_BOMB = 2, PK_CHOP = 3, PK_PLATE = 4, PK_GING = 5, PK_EDA = 6, PK_FIRE = 7, PK_PELLET = 8, PK_SES = 9, PK_TEMP = 10, PK_LASER = 11,
+  PK_FEATH = 12, PK_CAN = 13, PK_STAR = 14, PK_ICE = 15, PK_VENOM = 16, PK_BUBBLE = 17;   // i colpi dei mini-boss
 function allocProj() {
   for (let k = 0; k < PR.length; k++) { const i = (prCursor + k) % PR.length; if (!PR[i].alive) { prCursor = i + 1; return PR[i]; } }
   return null;
@@ -4264,6 +4855,12 @@ function drawProjectiles(c, ox, oy) {
       case PK_PELLET: sp = PSP.pellet[0]; break;
       case PK_TEMP: sp = PSP.temp[0]; break;
       case PK_LASER: sp = PSP.laser[Math.floor(p.t * 14) & 1]; break;
+      case PK_FEATH: sp = PSP.feath[Math.floor(p.t * 8) & 1]; break;
+      case PK_CAN: sp = PSP.can[0]; break;
+      case PK_STAR: sp = PSP.star[Math.floor(p.t * 10) & 1]; break;
+      case PK_ICE: sp = PSP.ice[0]; break;
+      case PK_VENOM: sp = PSP.venom[0]; break;
+      case PK_BUBBLE: sp = PSP.bubble[0]; break;
       case PK_SES: // ombra del punto d'impatto + seme che cade
         c.drawImage(SHD[3], snap(p.tx - ox) - SHD[3].hw, snap(p.ty - oy) - SHD[3].hh);
         sp = PSP.ses[0]; break;
@@ -4281,7 +4878,7 @@ function drawProjectiles(c, ox, oy) {
 
 // ---------------------------------------------------------------------------
 // 8. NEMICI - tabella data-driven + comportamenti
-//    CHASER, SWARM, CHARGER, SHOOTER, ORBITER, ELITE, BOSS (3 fasi)
+//    CHASER, SWARM, CHARGER, SHOOTER, ORBITER, MINI (mini-boss), BOSS (3 fasi)
 //    (TANK = CHASER con tanta vita e poco knockback, vedi kbRes/hpf)
 // ---------------------------------------------------------------------------
 const EDEF = {
@@ -4290,42 +4887,126 @@ const EDEF = {
   gatto:     { name: 'GATTO RANDAGIO', beh: 'orbiter', hp: 5, spd: 50, dmg: 4, r: 4, xp: 1, spr: 'gatto', cols: ['#9a9aa6', '#e08a3a', '#5ef05e'] },
   cliente:   { name: 'CLIENTE AFFAMATO', beh: 'shooter', hp: 12, spd: 24, dmg: 4, r: 5, xp: 2, spr: 'cliente', cols: ['#f1c27d', '#9b59b6', '#ffffff'], shoot: { rng: 105, cd: 2.4, spd: 90, dmg: 6 } },
   piccione:  { name: 'PICCIONE', beh: 'swarm', hp: 3, spd: 78, dmg: 3, r: 4, xp: 1, spr: 'piccione', fly: true, cols: ['#8a8a96', '#4a9a5a', '#ff9933'] },
-  capocameriere: { name: 'CAPOCAMERIERE', beh: 'elite', hp: 380, spd: 30, dmg: 10, r: 10, xp: 0, spr: 'capocameriere', mini: true, kbRes: 0.2, cols: ['#f4f4fa', '#d62828', '#ffd84a', '#c8c8d4'] },
   maitre:    { name: 'IL MAÎTRE FURIOSO', beh: 'boss', hp: 1600, spd: 36, dmg: 11, r: 13, xp: 0, spr: 'maitre', boss: true, kbRes: 0, summon: 'cameriere', cols: ['#1a1a28', '#d62828', '#ffffff', '#f1c27d'] },
   // --- Risaia di Montagna ----------------------------------------------------
   cervo:    { name: 'CERVO SELVATICO', beh: 'charger', hp: 16, spd: 32, dmg: 8, r: 6, xp: 2, spr: 'cervo', cols: ['#a86a3a', '#f1e4c8', '#5a3a1e'], charge: { range: 100, wind: 0.5, spd: 175, dur: 0.5, cd: 2.2 } },
   lupo:     { name: 'LUPO AFFAMATO', beh: 'orbiter', hp: 10, spd: 58, dmg: 6, r: 4.5, xp: 2, spr: 'lupo', cols: ['#5a5a66', '#e8e8f0', '#1a1a1a'] },
   orso:     { name: 'ORSO AFFAMATO', beh: 'chaser', hp: 46, spd: 20, dmg: 11, r: 7.5, xp: 3, spr: 'orso', kbRes: 0.35, cols: ['#5a3a1e', '#8a5a2e', '#f1e4c8'] },
-  lupoalfa: { name: 'LUPO ALFA', beh: 'elite', hp: 480, spd: 34, dmg: 11, r: 10, xp: 0, spr: 'lupoalfa', mini: true, kbRes: 0.22, summon: 'lupo', cols: ['#3a3a44', '#e8e8f0', '#1a1a1a', '#c8c8d4'] },
   grandorso: { name: 'IL GRANDE ORSO DELLA RISAIA', beh: 'boss', hp: 2100, spd: 32, dmg: 13, r: 15, xp: 0, spr: 'grandorso', boss: true, kbRes: 0, summon: 'lupo', ph2: 'RUGGITO!', ph3: 'FAME SUPREMA!', cols: ['#4a2e16', '#7a4e26', '#f1e4c8', '#1a1a1a'] },
   // --- Isola del Vulcano -------------------------------------------------------
-  serpente: { name: 'SERPENTE VELENOSO', beh: 'snake', hp: 20, spd: 35, dmg: 9, r: 5, xp: 2, spr: 'serpente', cols: ['#4a9a4a', '#8a5ab8', '#d0f050'] },
-  calamaro: { name: 'CALAMARO DI FUOCO', beh: 'shooter', hp: 26, spd: 22, dmg: 8, r: 5.5, xp: 3, spr: 'calamaro', cols: ['#ff5a2a', '#ffd84a', '#b01818'], shoot: { rng: 112, cd: 2.6, spd: 95, dmg: 9, pk: PK_FIRE } },
-  pollo:    { name: 'POLLO MITRAGLIERE', beh: 'gunner', hp: 22, spd: 30, dmg: 7, r: 5, xp: 3, spr: 'pollo', cols: ['#f4f4fa', '#e8303f', '#ffd84a'], shoot: { rng: 95, cd: 2.9, spd: 125, dmg: 6, gap: 0.12, burst: 4, pk: PK_PELLET } },
-  gallo:    { name: 'GALLO MITRAGLIERE', beh: 'elite', hp: 560, spd: 32, dmg: 12, r: 10, xp: 0, spr: 'gallo', mini: true, kbRes: 0.22, summon: 'pollo', cols: ['#f4f4fa', '#e8303f', '#ffd84a', '#2a2a3a'] },
+  serpente: { name: 'SERPENTE VELENOSO', beh: 'snake', hp: 16, spd: 35, dmg: 8, r: 5, xp: 2, spr: 'serpente', cols: ['#4a9a4a', '#8a5ab8', '#d0f050'] },
+  calamaro: { name: 'CALAMARO DI FUOCO', beh: 'shooter', hp: 26, spd: 22, dmg: 8, r: 5.5, xp: 3, spr: 'calamaro', cols: ['#ff5a2a', '#ffd84a', '#b01818'], shoot: { rng: 112, cd: 2.8, spd: 95, dmg: 8, pk: PK_FIRE } },
+  pollo:    { name: 'POLLO MITRAGLIERE', beh: 'gunner', hp: 22, spd: 30, dmg: 7, r: 5, xp: 3, spr: 'pollo', cols: ['#f4f4fa', '#e8303f', '#ffd84a'], shoot: { rng: 95, cd: 3.0, spd: 120, dmg: 5, gap: 0.12, burst: 4, pk: PK_PELLET } },
   tako:     { name: 'TAKO INFERNO', beh: 'boss', hp: 2600, spd: 34, dmg: 14, r: 15, xp: 0, spr: 'tako', boss: true, kbRes: 0, summon: 'calamaro', bpk: PK_FIRE, ph2: 'ACQUA BOLLENTE!', ph3: 'INFERNO DI TENTACOLI!', cols: ['#d62828', '#ff7a1a', '#ffd84a', '#1a1a28'] },
   // --- Città Invasa --------------------------------------------------------------
   scout:      { name: 'ALIENO SCOUT', beh: 'swarm', hp: 8, spd: 85, dmg: 6, r: 4, xp: 2, spr: 'scout', fly: true, cols: ['#5ef05e', '#2a8a3a', '#d8ffd8'] },
-  alienlaser: { name: 'ALIENO LASER', beh: 'shooter', hp: 34, spd: 24, dmg: 9, r: 5.5, xp: 3, spr: 'alienlaser', cols: ['#3fa84a', '#8a5ab8', '#5ef05e'], shoot: { rng: 120, cd: 2.4, spd: 130, dmg: 10, pk: PK_LASER } },
+  alienlaser: { name: 'ALIENO LASER', beh: 'shooter', hp: 34, spd: 24, dmg: 9, r: 5.5, xp: 3, spr: 'alienlaser', cols: ['#3fa84a', '#8a5ab8', '#5ef05e'], shoot: { rng: 120, cd: 2.5, spd: 115, dmg: 9, pk: PK_LASER } },
   pesante:    { name: 'ALIENO PESANTE', beh: 'chaser', hp: 85, spd: 17, dmg: 14, r: 8, xp: 5, spr: 'pesante', kbRes: 0.3, cols: ['#2a6a3a', '#8a8a96', '#5ef05e'] },
   drone:      { name: 'DRONE VOLANTE', beh: 'orbiter', hp: 28, spd: 60, dmg: 9, r: 4.5, xp: 3, spr: 'drone', fly: true, cols: ['#8a8a96', '#c8c8d4', '#ff4040'] },
-  hunter:     { name: 'SUSHI HUNTER', beh: 'elite', hp: 700, spd: 40, dmg: 13, r: 9, xp: 0, spr: 'hunter', mini: true, kbRes: 0.2, summon: 'scout', cols: ['#4a3a6a', '#8a5ab8', '#5ef05e', '#1a1a28'] },
   gnamzor:    { name: 'IMPERATORE GNAM-ZOR', beh: 'boss', hp: 3100, spd: 35, dmg: 15, r: 15, xp: 0, spr: 'gnamzor', boss: true, kbRes: 0, summon: 'scout', bpk: PK_LASER, ph2: 'LA FLOTTA HA FAME!', ph3: 'DIVORERÒ QUESTO PIANETA!', cols: ['#3fa84a', '#8a5ab8', '#ffd84a', '#1a1a28'] },
   // --- Karaguashi (finale) --------------------------------------------------------
   aiutocuoco: { name: 'AIUTO-CUOCO', beh: 'charger', hp: 30, spd: 30, dmg: 10, r: 5, xp: 3, spr: 'aiutocuoco', cols: ['#f4f4fa', '#f1c27d', '#8a6a4a'], charge: { range: 95, wind: 0.45, spd: 180, dur: 0.5, cd: 2.0 } },
   coltello:   { name: 'COLTELLO ANIMATO', beh: 'charger', hp: 14, spd: 40, dmg: 12, r: 4, xp: 2, spr: 'coltello', kbRes: 0.8, cols: ['#c8c8d4', '#8a6a4a', '#ffffff'], charge: { range: 130, wind: 0.3, spd: 230, dur: 0.45, cd: 1.6 } },
   piatto:     { name: 'PIATTO VOLANTE', beh: 'swarm', hp: 12, spd: 95, dmg: 8, r: 4, xp: 2, spr: 'piatto', fly: true, cols: ['#ffffff', '#d62828', '#c8c8d4'] },
-  souschef:   { name: 'SOUS CHEF', beh: 'elite', hp: 850, spd: 36, dmg: 14, r: 10, xp: 0, spr: 'souschef', mini: true, kbRes: 0.2, summon: 'aiutocuoco', cols: ['#f4f4fa', '#f1c27d', '#d62828', '#8a6a4a'] },
   chef:       { name: 'CHEF KARAGUASHI', beh: 'boss', hp: 3800, spd: 36, dmg: 17, r: 16, xp: 0, spr: 'chef', boss: true, kbRes: 0, summon: 'aiutocuoco', bpk: PK_PLATE, ph2: 'PIATTI ROTANTI E SALSA BOLLENTE!', ph3: 'IL FRAMMENTO DEL RISO SUPREMO È MIO!', cols: ['#f4f4fa', '#d62828', '#f1c27d', '#1a1a28'] },
+  // --- MINI-BOSS (cinque per stage, tutti diversi) e il topo di cucina -------------------------
+  // rp = disegno (vedi mbDraw); pat = attacchi, eseguiti a rotazione (vedi aiMini):
+  //   charge carica, summon rinforzi, flock stormo, fan ventaglio, nova raggiera, spiral spirale,
+  //   burst raffica mirata, slam salto con onda d'urto, mortar bombe a terra, pools pozze, blink sparizione
+  // Città
+  capo:       { name: 'IL CAPOCAMERIERE', beh: 'mini', hp: 400, spd: 30, dmg: 10, r: 10, xp: 0, spr: 'capo', rp: 'capo', mini: true, kbRes: 0.2, cols: ['#f4f4fa', '#d62828', '#ffd84a', '#222222'],
+    pat: [{ k: 'charge', spd: 175, dur: 0.7 }, { k: 'summon', type: 'cameriere', n: 4 }, { k: 'fan', n: 3, spread: 0.5, sp: 95, pk: PK_PLATE, dmg: 7 }] },
+  repiccione: { name: 'IL RE DEI PICCIONI', beh: 'mini', hp: 430, spd: 42, dmg: 9, r: 10, xp: 0, spr: 'repiccione', rp: 'repiccione', mini: true, fly: true, kbRes: 0.25, cols: ['#8a8a96', '#4a9a5a', '#ffd84a', '#a0a0ac'],
+    pat: [{ k: 'charge', spd: 215, dur: 0.6, n: 2, wind: 0.5 }, { k: 'nova', n: 10, sp: 80, pk: PK_FEATH, dmg: 6 }, { k: 'flock', type: 'piccione', n: 14 }] },
+  gattara:    { name: 'LA GATTARA', beh: 'mini', hp: 470, spd: 26, dmg: 9, r: 10, xp: 0, spr: 'gattara', rp: 'gattara', mini: true, kbRes: 0.2, keep: 80, cols: ['#b84a8a', '#c8c8d4', '#e08a3a', '#f1c27d'],
+    pat: [{ k: 'fan', n: 5, spread: 0.9, sp: 100, pk: PK_CAN, dmg: 7 }, { k: 'summon', type: 'gatto', n: 6 }, { k: 'fan', n: 5, spread: 1.1, sp: 105, pk: PK_CAN, dmg: 7, waves: 2 }] },
+  buttafuori: { name: 'IL BUTTAFUORI', beh: 'mini', hp: 620, spd: 28, dmg: 13, r: 11, xp: 0, spr: 'buttafuori', rp: 'buttafuori', mini: true, kbRes: 0.08, cols: ['#15151f', '#c68642', '#ffffff', '#3a3a48'],
+    pat: [{ k: 'slam', r: 30, dmg: 15 }, { k: 'charge', spd: 205, dur: 0.75 }, { k: 'slam', r: 34, dmg: 15, cd: 2.2 }] },
+  critico:    { name: 'IL CRITICO GASTRONOMICO', beh: 'mini', hp: 540, spd: 24, dmg: 10, r: 10, xp: 0, spr: 'critico', rp: 'critico', mini: true, kbRes: 0.15, keep: 90, cols: ['#5a3a8a', '#ffd84a', '#f8f8f8', '#1a1a28'],
+    pat: [{ k: 'spiral', dur: 1.8, arms: 2, sp: 80, pk: PK_STAR, dmg: 7 }, { k: 'fan', n: 7, spread: 1.2, sp: 105, pk: PK_STAR, dmg: 7 }, { k: 'summon', type: 'cliente', n: 4 }] },
+  // Risaia
+  lupoalfa:   { name: 'IL LUPO ALFA', beh: 'mini', hp: 460, spd: 36, dmg: 11, r: 10, xp: 0, spr: 'lupoalfa', rp: 'lupoalfa', mini: true, kbRes: 0.22, cols: ['#34343e', '#5a5a66', '#ff4040', '#1e1e26'],
+    pat: [{ k: 'charge', spd: 205, dur: 0.6, n: 2 }, { k: 'summon', type: 'lupo', n: 5 }] },
+  cervoreale: { name: 'IL CERVO REALE', beh: 'mini', hp: 500, spd: 34, dmg: 12, r: 11, xp: 0, spr: 'cervoreale', rp: 'cervoreale', mini: true, kbRes: 0.2, cols: ['#9a5226', '#ffd84a', '#f6f2e6', '#5a3a1e'],
+    pat: [{ k: 'charge', spd: 225, dur: 0.6, n: 2, wind: 0.55, re: 0.5 }, { k: 'nova', n: 8, sp: 85, pk: PK_PELLET, dmg: 7 }] },
+  spaventa:   { name: 'LO SPAVENTAPASSERI', beh: 'mini', hp: 540, spd: 24, dmg: 11, r: 10, xp: 0, spr: 'spaventa', rp: 'spaventa', mini: true, hop: true, kbRes: 0.2, keep: 70, cols: ['#c0392b', '#e9d8a6', '#8b5a2b', '#ff4040'],
+    pat: [{ k: 'blink', r: 85 }, { k: 'nova', n: 10, sp: 80, pk: PK_CHOP, dmg: 7, wind: 0.5 }, { k: 'spiral', dur: 1.6, arms: 3, sp: 75, pk: PK_CHOP, dmg: 7 }] },
+  contadino:  { name: 'IL CONTADINO FURIOSO', beh: 'mini', hp: 620, spd: 30, dmg: 12, r: 10, xp: 0, spr: 'contadino', rp: 'contadino', mini: true, kbRes: 0.18, cols: ['#4a6fa5', '#e9d8a6', '#d9a066', '#8b5a2b'],
+    pat: [{ k: 'fan', n: 5, spread: 0.8, sp: 110, pk: PK_PELLET, dmg: 7, waves: 3, gap: 0.35 }, { k: 'charge', spd: 200, dur: 0.7 }, { k: 'summon', type: 'cervo', n: 3 }] },
+  lupabianca: { name: 'LA LUPA BIANCA', beh: 'mini', hp: 680, spd: 42, dmg: 13, r: 10, xp: 0, spr: 'lupabianca', rp: 'lupabianca', mini: true, kbRes: 0.2, cols: ['#e8e8f0', '#ffffff', '#5ad0ff', '#b0b0c0'],
+    pat: [{ k: 'charge', spd: 245, dur: 0.55, n: 3, wind: 0.45, re: 0.44, trail: 3, tdmg: 6 }, { k: 'nova', n: 12, sp: 90, pk: PK_ICE, dmg: 8 }, { k: 'summon', type: 'lupo', n: 7 }] },
+  // Vulcano
+  gallo:      { name: 'IL GALLO MITRAGLIERE', beh: 'mini', hp: 500, spd: 32, dmg: 12, r: 10, xp: 0, spr: 'gallo', rp: 'gallo', mini: true, kbRes: 0.22, keep: 85, cols: ['#34445a', '#e8303f', '#ffd84a', '#2a2a30'],
+    pat: [{ k: 'burst', n: 6, gap: 0.12, sp: 125, pk: PK_PELLET, dmg: 5 }, { k: 'summon', type: 'pollo', n: 3 }, { k: 'charge', spd: 190, dur: 0.6 }] },
+  cobra:      { name: 'IL COBRA REALE', beh: 'mini', hp: 540, spd: 36, dmg: 12, r: 10, xp: 0, spr: 'cobra', rp: 'cobra', mini: true, kbRes: 0.2, cols: ['#d0a020', '#f0d060', '#e8303f', '#9a7010'],
+    pat: [{ k: 'charge', spd: 190, dur: 0.8, n: 2, trail: 1, tdmg: 6 }, { k: 'fan', n: 5, spread: 0.7, sp: 110, pk: PK_VENOM, dmg: 8 }, { k: 'pools', n: 5, kind: 1, dmg: 7, life: 5 }] },
+  gallina:    { name: 'LA GALLINA BOMBAROLA', beh: 'mini', hp: 580, spd: 30, dmg: 11, r: 10, xp: 0, spr: 'gallina', rp: 'gallina', mini: true, kbRes: 0.2, keep: 90, cols: ['#b8743a', '#e8303f', '#fff8d0', '#8a5226'],
+    pat: [{ k: 'mortar', n: 4, r: 17, dmg: 10 }, { k: 'summon', type: 'pollo', n: 4 }, { k: 'mortar', n: 7, r: 16, dmg: 10, spread: 80 }] },
+  golem:      { name: 'IL GOLEM DI LAVA', beh: 'mini', hp: 820, spd: 22, dmg: 14, r: 12, xp: 0, spr: 'golem', rp: 'golem', mini: true, hop: true, kbRes: 0.05, cols: ['#4e4452', '#ff7a1a', '#ffd84a', '#1e181e'],
+    pat: [{ k: 'slam', r: 34, dmg: 16 }, { k: 'charge', spd: 175, dur: 0.9, trail: 2, tdmg: 7, tlife: 3.5 }, { k: 'nova', n: 10, sp: 85, pk: PK_FIRE, dmg: 9 }] },
+  sciamano:   { name: 'IL CALAMARO SCIAMANO', beh: 'mini', hp: 700, spd: 26, dmg: 12, r: 10, xp: 0, spr: 'sciamano', rp: 'sciamano', mini: true, kbRes: 0.2, keep: 90, cols: ['#8a5ab8', '#b07ae0', '#ffd84a', '#5a3a8a'],
+    pat: [{ k: 'spiral', dur: 2, arms: 3, sp: 80, pk: PK_FIRE, dmg: 8 }, { k: 'blink', r: 90 }, { k: 'nova', n: 12, sp: 85, pk: PK_FIRE, dmg: 8, waves: 2 }, { k: 'summon', type: 'calamaro', n: 4 }] },
+  // Città invasa
+  hunter:     { name: 'IL SUSHI HUNTER', beh: 'mini', hp: 560, spd: 40, dmg: 13, r: 9, xp: 0, spr: 'hunter', mini: true, kbRes: 0.2, cols: ['#4a3a6a', '#8a5ab8', '#5ef05e', '#1a1a28'],
+    pat: [{ k: 'charge', spd: 220, dur: 0.6 }, { k: 'burst', n: 4, gap: 0.14, sp: 125, pk: PK_LASER, dmg: 8 }, { k: 'summon', type: 'scout', n: 5 }] },
+  ufo:        { name: 'IL DISCO VOLANTE', beh: 'mini', hp: 620, spd: 34, dmg: 12, r: 13, xp: 0, spr: 'ufo', rp: 'ufo', mini: true, fly: true, kbRes: 0.1, keep: 75, cols: ['#b0b0c0', '#6fd0e8', '#ff4fd8', '#3fbf3f'],
+    pat: [{ k: 'mortar', n: 5, r: 16, dmg: 10, kind: 3 }, { k: 'summon', type: 'scout', n: 6 }, { k: 'nova', n: 12, sp: 95, pk: PK_LASER, dmg: 9 }] },
+  dronemadre: { name: 'IL DRONE MADRE', beh: 'mini', hp: 680, spd: 38, dmg: 12, r: 11, xp: 0, spr: 'dronemadre', rp: 'dronemadre', mini: true, fly: true, kbRes: 0.15, keep: 85, cols: ['#9b9bad', '#c0c0d0', '#ff4040', '#5a5a6a'],
+    pat: [{ k: 'spiral', dur: 2, arms: 2, sp: 90, pk: PK_LASER, dmg: 8, rate: 10 }, { k: 'summon', type: 'drone', n: 4 }, { k: 'burst', n: 6, gap: 0.11, sp: 140, pk: PK_LASER, dmg: 8 }] },
+  generale:   { name: 'IL GENERALE PESANTE', beh: 'mini', hp: 950, spd: 22, dmg: 16, r: 13, xp: 0, spr: 'generale', rp: 'generale', mini: true, kbRes: 0.04, cols: ['#a81420', '#5fd35f', '#ffd84a', '#9b9bad'],
+    pat: [{ k: 'slam', r: 36, dmg: 17 }, { k: 'fan', n: 7, spread: 1.1, sp: 105, pk: PK_LASER, dmg: 9 }, { k: 'slam', r: 36, dmg: 17 }, { k: 'summon', type: 'pesante', n: 2 }] },
+  ambasciatore: { name: "L'AMBASCIATORE LASER", beh: 'mini', hp: 780, spd: 28, dmg: 13, r: 10, xp: 0, spr: 'ambasciatore', rp: 'ambasciatore', mini: true, kbRes: 0.15, keep: 95, cols: ['#ffffff', '#5fd35f', '#ff4fd8', '#c8c8dc'],
+    pat: [{ k: 'blink', r: 95 }, { k: 'fan', n: 9, spread: 1.3, sp: 115, pk: PK_LASER, dmg: 9, waves: 2, wind: 0.45 }, { k: 'blink', r: 95 }, { k: 'nova', n: 16, sp: 95, pk: PK_LASER, dmg: 9, wind: 0.45 }] },
+  // Karaguashi
+  souschef:   { name: 'IL SOUS CHEF', beh: 'mini', hp: 640, spd: 34, dmg: 14, r: 10, xp: 0, spr: 'souschef', rp: 'souschef', mini: true, kbRes: 0.2, cols: ['#f4f4fa', '#f1c27d', '#d62828', '#8a3a1a'],
+    pat: [{ k: 'charge', spd: 215, dur: 0.65 }, { k: 'fan', n: 5, spread: 0.8, sp: 115, pk: PK_CHOP, dmg: 9 }, { k: 'summon', type: 'aiutocuoco', n: 4 }] },
+  reratto:    { name: 'IL RE DEI RATTI', beh: 'mini', hp: 600, spd: 46, dmg: 13, r: 10, xp: 0, spr: 'reratto', rp: 'reratto', mini: true, kbRes: 0.25, cols: ['#8a8a96', '#f2b8c6', '#ffd84a', '#6c6c78'],
+    pat: [{ k: 'charge', spd: 255, dur: 0.5, n: 3, wind: 0.42, re: 0.42 }, { k: 'summon', type: 'ratto', n: 8 }] },
+  tonno:      { name: 'IL TONNO SURGELATO', beh: 'mini', hp: 820, spd: 26, dmg: 15, r: 13, xp: 0, spr: 'tonno', rp: 'tonno', mini: true, kbRes: 0.06, cols: ['#6fa8c8', '#9ad4ea', '#ffffff', '#4e86a8'],
+    pat: [{ k: 'charge', spd: 265, dur: 0.85, trail: 3, tdmg: 7, tlife: 4 }, { k: 'nova', n: 12, sp: 90, pk: PK_ICE, dmg: 9, waves: 2 }, { k: 'pools', n: 5, kind: 3, dmg: 7, life: 5 }] },
+  lavapiatti: { name: 'IL LAVAPIATTI', beh: 'mini', hp: 760, spd: 30, dmg: 13, r: 10, xp: 0, spr: 'lavapiatti', rp: 'lavapiatti', mini: true, kbRes: 0.18, keep: 80, cols: ['#6fa8c8', '#dddddd', '#d9a066', '#8fd3ff'],
+    pat: [{ k: 'spiral', dur: 2.2, arms: 3, sp: 75, pk: PK_BUBBLE, dmg: 8, pr: 4.5 }, { k: 'fan', n: 7, spread: 1.1, sp: 110, pk: PK_PLATE, dmg: 9 }, { k: 'flock', type: 'piatto', n: 14 }] },
+  mannaia:    { name: 'LA GRANDE MANNAIA', beh: 'mini', hp: 900, spd: 40, dmg: 17, r: 11, xp: 0, spr: 'mannaia', rp: 'mannaia', mini: true, hop: true, kbRes: 0.1, cols: ['#c8c8d4', '#ffffff', '#8a6a4a', '#d62828'],
+    pat: [{ k: 'charge', spd: 270, dur: 0.5, n: 4, wind: 0.4, re: 0.42 }, { k: 'slam', r: 32, dmg: 18 }, { k: 'nova', n: 10, sp: 95, pk: PK_CHOP, dmg: 9 }] },
+  ratto:      { name: 'TOPO DI CUCINA', beh: 'orbiter', hp: 9, spd: 62, dmg: 7, r: 4, xp: 2, spr: 'ratto', rp: 'ratto', cols: ['#8a8a96', '#f2b8c6', '#6c6c78'] },
 };
-function hpMul(t) { const m = t / 60; return 1 + 0.12 * m + 0.008 * m * m; }
+// --- DIFFICOLTÀ ---------------------------------------------------------------------------------
+// Col passare dei minuti crescono tre cose: la vita dei nemici, il loro danno e la "folla minima",
+// cioè quanti nemici devono esserci sempre in giro. I primi minuti restano morbidi in ogni stage
+// (nemici più lenti, più fragili e meno dannosi), poi la pressione sale e nel finale accelera.
+const DIFF = {
+  hp1: 0.12, hp2: 0.008, hp3: 0.07, hpK: 5,   // vita: 1 + hp1*m + hp2*m² + hp3*(m - hpK)² (m = minuti; l'ultimo termine dal minuto hpK)
+  dmg1: 0.03, dmg2: 0.004,     // danno: 1 + dmg1*m + dmg2*m²
+  ease: 300, easeDmg: 0.55, easeSpd: 0.85,   // i primi cinque minuti: danno e velocità ridotti, sempre meno
+  easeHp: 0.55, easeHpT: 330,  // e anche la vita: i primi nemici cadono in fretta in ogni stage
+  refill: 14, crowdPow: 1.7,   // quanti nemici al secondo, al massimo, per ricostituire la folla; forma della crescita
+  mini: 1, boss: 1.6,          // vita di mini-boss e boss rispetto alla curva dei nemici comuni
+};
+// tough = quanto pesa la crescita in questo stage (dove i nemici partono già robusti cresce meno)
+function hpMul(t) { const m = t / 60, x = Math.max(0, m - DIFF.hpK); return 1 + (DIFF.hp1 * m + DIFF.hp2 * m * m + DIFF.hp3 * x * x) * ((run && run.st.tough) || 1); }
+function easeHp() { return DIFF.easeHp + (1 - DIFF.easeHp) * clamp(run.t / DIFF.easeHpT, 0, 1); }
+function dmgMul(t) { const m = t / 60; return (1 + DIFF.dmg1 * m + DIFF.dmg2 * m * m) * easeK(DIFF.easeDmg) * (run.st.bite || 1); }
+function easeK(lo) { return lo + (1 - lo) * clamp(run.t / DIFF.ease, 0, 1); }
+function crowdMin(st, t) { return lerp(st.crowd[0], st.crowd[1], Math.pow(clamp(t / CFG.stageDuration, 0, 1), DIFF.crowdPow)); }
+// un tipo di nemico tra quelli in arrivo in questo momento, in proporzione alla loro frequenza
+const _spw = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+function pickSpawn(st, t, sc) {
+  let tot = 0;
+  for (let k = 0; k < st.spawns.length; k++) {
+    const s = st.spawns[k], a = s.a * sc, b = s.b * sc;
+    _spw[k] = (t < a || t >= b) ? 0 : lerp(s.r0, s.r1, Math.pow((t - a) / (b - a), 1.5)); tot += _spw[k];
+  }
+  let r = Math.random() * tot;
+  for (let k = 0; k < st.spawns.length; k++) { r -= _spw[k]; if (r <= 0 && _spw[k] > 0) return st.spawns[k].type; }
+  return st.spawns[0].type;
+}
 function spawnEnemy(type, x, y) {
   let e = null;
   for (let k = 0; k < E.length; k++) { const i = (eCursor + k) % E.length; if (!E[i].alive) { eCursor = i + 1; e = E[i]; break; } }
   if (!e) return null;
-  const d = EDEF[type], hm = hpMul(run.t);
+  const d = EDEF[type], hm = hpMul(run.t) * easeHp();
   e.alive = true; e.uid = uidCounter++; e.type = type; e.def = d; e.spr = SPR[d.spr]; if (Array.isArray(e.spr)) e.spr = e.spr[(Math.random() * e.spr.length) | 0]; e.x = x; e.y = y;
-  e.hp = e.maxhp = Math.round(d.hp * hm); e.spd = d.spd * (1 + 0.012 * run.t / 60) * (0.9 + Math.random() * 0.2); e.dmg = d.dmg;
+  e.hp = e.maxhp = Math.round(d.hp * hm); e.spd = d.spd * (1 + 0.012 * run.t / 60) * (0.9 + Math.random() * 0.2) * easeK(DIFF.easeSpd); e.dmg = d.dmg;
   e.r = d.r; e.t = 0; e.st = 0; e.stT = 0; e.dx = 0; e.dy = 0; e.flash = 0; e.kx = 0; e.ky = 0; e.kb = 0; e.conf = 0; e.confT = 0; e.touch = 0;
   e.fire = 0.6 + Math.random() * 1.6; e.orbT = -9; e.anim = Math.random() * 6; e.face = 0; e.dir = Math.random() < 0.5 ? 1 : -1;
   e.cd = 0.3 + Math.random() * 1.2; e.mini = !!d.mini; e.boss = !!d.boss; e.phase = 1; e.fly = !!d.fly; e.noSep = false; e.alt = 0; e.atk = 0;
@@ -4370,16 +5051,19 @@ function killEnemy(e) {
   const lk = 1 + P.luck;
   addGem(e.x + (Math.random() * 4 - 2), e.y + (Math.random() * 4 - 2), e.def.xp);
   const r = Math.random();
-  if (r < 0.022 * lk) addPickup('coin', e.x, e.y);
-  else if (r < 0.022 * lk + 0.0035 * lk) addPickup('tuna', e.x, e.y);
-  else if (r < 0.022 * lk + 0.0035 * lk + 0.0030 * lk) addPickup('magnet', e.x, e.y);
-  else if (r < 0.022 * lk + 0.0035 * lk + 0.0030 * lk + 0.0022 * lk) addPickup('bomb', e.x, e.y);
+  if (r < 0.014 * lk) addPickup('coin', e.x, e.y);
+  else if (r < 0.014 * lk + 0.0020 * lk) addPickup('tuna', e.x, e.y);
+  else if (r < 0.014 * lk + 0.0020 * lk + 0.0016 * lk) addPickup('magnet', e.x, e.y);
+  else if (r < 0.014 * lk + 0.0020 * lk + 0.0016 * lk + 0.0011 * lk) addPickup('bomb', e.x, e.y);
 }
 
 // --- Danno al giocatore ---------------------------------------------------------
 function hurtPlayer(dmg, sx, sy) {
   if (pl.dead || pl.inv > 0 || run.over) return false;
-  const d = Math.max(1, Math.round(dmg - P.armor));
+  const ch = CHARS[run.char];
+  if (ch.dodge && Math.random() < ch.dodge) { pl.inv = 0.3; addFloatPlayer('SCHIVATA!'); Sound.sfx('dash'); return false; }   // Maki è sfuggente
+  dmg *= ch.def || 1;
+  const d = Math.max(1, Math.ceil(dmg * 0.5), Math.round(dmg - P.armor));   // l'armatura toglie al massimo metà del colpo
   pl.hp -= d; pl.inv = CFG.invTime; pl.hurt = 0.35;
   if (Opt.shake) G.shake = Math.max(G.shake, 2.2);
   Sound.sfx('hurt');
@@ -4405,12 +5089,12 @@ function aiCharger(e, dt, d, ux, uy) {
   const C = e.def.charge;
   e.cd -= dt;
   switch (e.st) {
-    case 1: e.stT -= dt; e.dx = ux; e.dy = uy; if (e.stT <= 0) { e.st = 2; e.stT = C.dur; e.dx = ux; e.dy = uy; } break;
-    case 2: e.stT -= dt; moveE(e, e.dx, e.dy, C.spd, dt); if (e.stT <= 0) { e.st = 3; e.stT = 0.7; } break;
+    case 1: e.stT -= dt; if (e.stT > CHARGE_LOCK) { e.dx = ux; e.dy = uy; } if (e.stT <= 0) { e.st = 2; e.stT = C.dur; } break;   // la mira si fissa un attimo prima dello scatto
+    case 2: e.stT -= dt; moveE(e, e.dx, e.dy, C.spd * easeK(0.8), dt); if (e.stT <= 0) { e.st = 3; e.stT = 0.7; } break;
     case 3: e.stT -= dt; if (e.stT <= 0) { e.st = 0; e.cd = C.cd; } break;
     default:
       moveE(e, ux, uy, e.spd, dt);
-      if (d < C.range && e.cd <= 0) { e.st = 1; e.stT = C.wind; Sound.sfx('alert'); }
+      if (d < C.range && e.cd <= 0) { e.st = 1; e.stT = C.wind; e.dx = ux; e.dy = uy; Sound.sfx('alert'); }
   }
 }
 function aiOrbiter(e, dt, d, ux, uy) {
@@ -4544,19 +5228,196 @@ function summonRing(cx, cy, n, type, R) {
     burst(cx + Math.cos(a) * R, cy + Math.sin(a) * R * 0.8, 3, ['#ffffff', '#ffd84a'], 40, 0.4, 2, -30);
   }
 }
-function aiElite(e, dt, d, ux, uy) {
+// --- ZONE DI PERICOLO: un cerchio a terra avvisa, poi arriva il colpo; alcune restano come pozza ---
+// kind: 0 esplosione, 1 veleno, 2 fuoco, 3 ghiaccio. Piccolo pool dedicato, nessuna allocazione.
+const ZN = [];
+for (let i = 0; i < 44; i++) ZN.push({ alive: false, x: 0, y: 0, r: 10, t: 0, max: 1, life: 0, lmax: 1, dmg: 5, kind: 0 });
+let znCursor = 0;
+const ZNCOL = [['#ff4040', '#ffd84a', '#ff7a1a'], ['#7ad04a', '#d0f050', '#3a7a1e'], ['#ff7a1a', '#ffd84a', '#b01818'], ['#8fd3ff', '#ffffff', '#3a90e8']];
+function addZone(x, y, r, delay, dmg, kind, life) {
+  znCursor = (znCursor + 1) % ZN.length;
+  const z = ZN[znCursor];
+  z.alive = true; z.x = x; z.y = y; z.r = r; z.t = delay; z.max = delay || 1; z.life = life || 0; z.lmax = life || 1; z.dmg = dmg; z.kind = kind || 0;
+  return z;
+}
+// le zone sono ellissi schiacciate come le ombre: il controllo usa la stessa forma che si vede
+function inZone(z, x, y, pad) { const dx = x - z.x, dy = (y - z.y) / 0.7, r = z.r + pad; return dx * dx + dy * dy < r * r; }
+function updateZones(dt) {
+  for (let i = 0; i < ZN.length; i++) {
+    const z = ZN[i]; if (!z.alive) continue;
+    if (z.t > 0) {
+      z.t -= dt;
+      if (z.t > 0) continue;
+      const C = ZNCOL[z.kind];                    // il colpo
+      addFx(z.kind === 1 || z.kind === 3 ? 'ring' : 'boom', z.x, z.y, z.r, 0.32, z.kind === 3 ? '#8fd3ff' : z.kind === 1 ? '#7ad04a' : '#ff7a1a');
+      burst(z.x, z.y, 8, C, 80, 0.45, 2, 60); Sound.sfx('boom');
+      if (Opt.shake) G.shake = Math.max(G.shake, 1.4);
+      if (!pl.dead && inZone(z, pl.x, pl.y + 3, pl.r * 0.4)) hurtPlayer(z.dmg * run.dmgMul, z.x, z.y);
+      if (z.life <= 0) z.alive = false;
+    } else {
+      z.life -= dt;
+      if (z.life <= 0) { z.alive = false; continue; }
+      if (!pl.dead && inZone(z, pl.x, pl.y + 3, -1)) hurtPlayer(z.dmg * 0.5 * run.dmgMul, z.x, z.y);
+    }
+  }
+}
+function drawZones(c, ox, oy) {
+  for (let i = 0; i < ZN.length; i++) {
+    const z = ZN[i]; if (!z.alive) continue;
+    const x = snap(z.x - ox), y = snap(z.y - oy), C = ZNCOL[z.kind], ry = z.r * 0.7;
+    if (x < -50 || x > VW + 50 || y < -40 || y > VH + 40) continue;
+    if (z.t > 0) {            // avviso: disco che si riempie e bordo che lampeggia sempre più in fretta
+      const k = 1 - z.t / z.max, on = Math.floor(G.t * (6 + 14 * k)) & 1;
+      c.globalAlpha = 0.16 + 0.2 * k; blobS(c, x, y, z.r, ry, C[0]);
+      c.globalAlpha = 0.3 + 0.3 * k; blobS(c, x, y, z.r * k, ry * k, C[2]);
+      c.globalAlpha = 1;
+      const n = Math.max(12, Math.round(z.r * 1.5));
+      for (let a = 0; a < n; a++) {
+        const an = a / n * TAU + G.t * 1.5;
+        fillS(c, x + Math.cos(an) * z.r - 1, y + Math.sin(an) * ry - 1, 2, 2, (a & 1) ^ on ? C[1] : '#1a1420');
+      }
+    } else {                  // pozza che resta
+      const k = z.life / z.lmax;
+      c.globalAlpha = 0.25 + 0.4 * Math.min(1, k * 2.5);
+      blobS(c, x, y, z.r, ry, C[2]); blobS(c, x - 1, y - 1, z.r * 0.62, ry * 0.6, C[0]);
+      c.globalAlpha = 1;
+      if (Math.floor(G.t * 6 + i) % 3 === 0) fillS(c, x + ((i * 13) % 9) - 4, y - 2 - ((i * 7) % 4), 1, 1, C[1]);
+    }
+  }
+  // la linea di carica di mini-boss e boss, da quando la mira è fissata: basta uscirne di lato
+  for (let i = 0; i < E.length; i++) {
+    const e = E[i];
+    if (!e.alive || e.st !== 1 || e.stT > CHARGE_LOCK || !(e.mini || e.boss)) continue;
+    const A = e.mini ? e.def.pat[e.atk % e.def.pat.length] : null;
+    if (e.mini ? A.k !== 'charge' : e.atk !== 1) continue;
+    const len = e.mini ? (A.spd || 180) * (A.dur || 0.65) : 170, on = Math.floor(G.t * 20) & 1;
+    for (let u = 12; u < len; u += 6) fillS(c, e.x - ox + e.dx * u - 1, e.y - oy + 4 + e.dy * u - 1, 2, 2, ((u / 6) & 1) ^ on ? '#ff4040' : '#ffd84a');
+  }
+}
+const CHARGE_LOCK = 0.28;      // secondi prima dello scatto in cui chi carica smette di correggere la mira
+// --- MINI-BOSS: comportamento -----------------------------------------------------------------
+// Stati: 0 si avvicina, 1 prepara ("!"), 2 carica, 4 attacco che dura, 3 riprende fiato.
+// Gli attacchi di ciascuno stanno in def.pat e si susseguono sempre nello stesso ordine: si imparano.
+function mbFire(e, ang, sp, A) {
+  spawnProj(A.pk || PK_CHOP, false, e.x, e.y - 4, Math.cos(ang) * sp, Math.sin(ang) * sp, A.pr || 3.5, A.dmg || 8, 0, A.life || 4, 0);
+}
+function mbEnd(e, A) { e.st = 3; e.stT = A.rest === undefined ? 0.6 : A.rest; e.alt = 0; }
+function mbStart(e, A, ux, uy) {
+  switch (A.k) {
+    case 'charge': e.st = 2; e.stT = A.dur || 0.65; e.fire = 0; Sound.sfx('roar'); break;
+    case 'summon': summonRing(e.x, e.y, A.n || 5, A.type, A.r || 28); Sound.sfx('chest'); mbEnd(e, A); break;
+    case 'flock': eventLine(A.type, A.n || 12, true); mbEnd(e, A); break;
+    case 'fan': case 'nova': case 'burst': e.st = 4; e.fire = 0; e.combo = A.k === 'burst' ? (A.n || 6) : (A.waves || 1); e.ang = Math.atan2(uy, ux); break;
+    case 'spiral': e.st = 4; e.fire = 0; e.stT = A.dur || 1.8; e.ang = Math.atan2(uy, ux); break;
+    case 'slam': {            // salta sul punto in cui si trova Giri: il cerchio a terra dice dove cadrà
+      const T = A.delay || 0.85;
+      e.st = 4; e.fire = T; e.dx = (pl.x - e.x) / T; e.dy = (pl.y - e.y) / T;
+      addZone(pl.x, pl.y + 3, A.r || 30, T, A.dmg || 14, 0, 0); Sound.sfx('dash');
+      break;
+    }
+    case 'mortar': {          // bombe (o uova, o raggi) che cadono attorno a Giri
+      const n = A.n || 4;
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * TAU, rr = i ? 18 + Math.random() * (A.spread || 55) : 0;
+        addZone(pl.x + Math.cos(a) * rr, pl.y + 3 + Math.sin(a) * rr * 0.8, A.r || 17, (A.delay || 1) + i * 0.13, A.dmg || 9, A.kind || 0, A.life || 0);
+      }
+      Sound.sfx('throw'); mbEnd(e, A);
+      break;
+    }
+    case 'pools': {           // pozze che restano a terra
+      const n = A.n || 5, a0 = Math.random() * TAU;
+      for (let i = 0; i < n; i++) {
+        const a = a0 + i / n * TAU, rr = i ? 30 + Math.random() * 34 : 0;
+        addZone(pl.x + Math.cos(a) * rr, pl.y + 3 + Math.sin(a) * rr * 0.8, A.r || 13, 0.75 + i * 0.08, A.dmg || 7, A.kind || 1, A.life || 5);
+      }
+      Sound.sfx('throw'); mbEnd(e, A);
+      break;
+    }
+    case 'blink': {           // scompare in uno sbuffo e riappare a distanza di sicurezza
+      const a = Math.random() * TAU, R = A.r || 85;
+      burst(e.x, e.y - 8, 14, e.def.cols, 90, 0.5, 2, 0);
+      e.x = pl.x + Math.cos(a) * R; e.y = pl.y + Math.sin(a) * R * 0.8;
+      burst(e.x, e.y - 8, 14, e.def.cols, 90, 0.5, 2, 0); addFx('ring', e.x, e.y, 22, 0.4, '#ffffff'); Sound.sfx('dash');
+      e.st = 3; e.stT = 0.35;
+      break;
+    }
+    default: mbEnd(e, A);
+  }
+}
+function aiMini(e, dt, d, ux, uy) {
+  const D = e.def, A = D.pat[e.atk % D.pat.length];
   e.cd -= dt;
   switch (e.st) {
-    case 1: e.stT -= dt; e.dx = ux; e.dy = uy;
-      if (e.stT <= 0) {
-        if (e.atk === 1) { e.st = 2; e.stT = 0.7; Sound.sfx('roar'); }
-        else { summonRing(e.x, e.y, 5, e.def.summon || 'cameriere', 26); Sound.sfx('chest'); e.st = 3; e.stT = 0.6; }
-      } break;
-    case 2: e.stT -= dt; moveE(e, e.dx, e.dy, 175, dt); if (Math.random() < 30 * dt) spawnPart(e.x - e.dx * 8, e.y + 8, 0, -10, 0.4, '#dddddd', 2, 0); if (e.stT <= 0) { e.st = 3; e.stT = 0.7; } break;
-    case 3: e.stT -= dt; if (e.stT <= 0) { e.st = 0; e.cd = 2.2; } break;
-    default:
-      moveE(e, ux, uy, e.spd, dt);
-      if (e.cd <= 0 && d < 260) { e.atk = Math.random() < 0.65 ? 1 : 2; e.st = 1; e.stT = 0.65; Sound.sfx('alert'); }
+    case 0: {                 // si avvicina; chi tira da lontano tiene la distanza
+      const keep = D.keep || 0;
+      if (keep && d < keep * 0.7) moveE(e, -ux, -uy, e.spd * 0.6, dt);
+      else if (keep && d < keep) moveE(e, -uy * e.dir, ux * e.dir, e.spd * 0.6, dt);
+      else moveE(e, ux, uy, e.spd, dt);
+      if (D.hop) e.alt = Math.abs(Math.sin(e.anim * 7)) * 3;
+      if (e.cd <= 0 && d < (A.rng || 235)) { e.st = 1; e.stT = A.wind || 0.62; e.combo = A.n || 1; e.dx = ux; e.dy = uy; e.alt = 0; Sound.sfx('alert'); }
+      break;
+    }
+    case 1:                   // preparazione: il "!" sopra la testa. La carica fissa la mira un attimo prima di partire
+      e.stT -= dt; if (e.stT > CHARGE_LOCK || A.k !== 'charge') { e.dx = ux; e.dy = uy; }
+      if (e.stT <= 0) mbStart(e, A, ux, uy);
+      break;
+    case 2:                   // carica (una o più di fila); alcune lasciano una scia a terra
+      e.stT -= dt; moveE(e, e.dx, e.dy, A.spd || 180, dt);
+      if (A.trail) { e.fire -= dt; if (e.fire <= 0) { e.fire = 0.13; addZone(e.x, e.y + 3, A.tr || 9, 0, A.tdmg || 6, A.trail, A.tlife || 2.6); } }
+      if (Math.random() < 30 * dt) spawnPart(e.x - e.dx * 8, e.y + 6, 0, -10, 0.4, '#dddddd', 2, 0);
+      if (e.stT <= 0) { if (--e.combo > 0) { e.st = 1; e.stT = A.re || 0.46; e.dx = ux; e.dy = uy; } else mbEnd(e, A); }
+      break;
+    case 4:                   // attacchi che durano
+      switch (A.k) {
+        case 'fan':
+          e.fire -= dt;
+          if (e.fire <= 0) {
+            const n = A.n || 5, base = Math.atan2(uy, ux), spread = A.spread || 0.8;
+            for (let i = 0; i < n; i++) mbFire(e, base + (n > 1 ? (i / (n - 1) - 0.5) * spread : 0), A.sp || 100, A);
+            Sound.sfx('throw'); e.fire = A.gap || 0.42;
+            if (--e.combo <= 0) mbEnd(e, A);
+          }
+          break;
+        case 'nova':
+          e.fire -= dt;
+          if (e.fire <= 0) {
+            const n = A.n || 10;
+            for (let i = 0; i < n; i++) mbFire(e, e.ang + i / n * TAU, A.sp || 85, A);
+            e.ang += Math.PI / n; Sound.sfx('throw'); e.fire = A.gap || 0.55;
+            if (--e.combo <= 0) mbEnd(e, A);
+          }
+          break;
+        case 'spiral':
+          e.stT -= dt; e.fire -= dt;
+          if (e.fire <= 0) {
+            const arms = A.arms || 2;
+            e.fire = 1 / (A.rate || 8); e.ang += A.turn || 0.44;
+            for (let i = 0; i < arms; i++) mbFire(e, e.ang + i / arms * TAU, A.sp || 80, A);
+            Sound.sfx('throw');
+          }
+          if (e.stT <= 0) mbEnd(e, A);
+          break;
+        case 'burst':
+          e.fire -= dt;
+          if (e.fire <= 0) {
+            e.fire = A.gap || 0.1; mbFire(e, Math.atan2(uy, ux) + (Math.random() - 0.5) * (A.spread || 0.14), A.sp || 135, A);
+            e.kx = -ux * 60; e.ky = -uy * 60; e.kb = 0.07; Sound.sfx('throw');
+            if (--e.combo <= 0) mbEnd(e, A);
+          }
+          break;
+        case 'slam': {
+          const T = A.delay || 0.85;
+          e.fire -= dt; e.x += e.dx * dt; e.y += e.dy * dt;
+          e.alt = Math.sin(Math.PI * (1 - Math.max(0, e.fire) / T)) * (A.h || 26);
+          if (e.fire <= 0) { e.alt = 0; mbEnd(e, A); }
+          break;
+        }
+        default: mbEnd(e, A);
+      }
+      break;
+    default:                  // riprende fiato, poi passa all'attacco successivo
+      e.stT -= dt;
+      if (e.stT <= 0) { e.st = 0; e.atk++; e.cd = A.cd === undefined ? 1.7 : A.cd; }
   }
 }
 function fireBossPlate(e, a, sp) { spawnProj(e.def.bpk || PK_PLATE, false, e.x, e.y - 4, Math.cos(a) * sp, Math.sin(a) * sp, 4.5, 8, 0, 5, 0); }
@@ -4571,7 +5432,7 @@ function aiBoss(e, dt, d, ux, uy) {
   e.cd -= dt;
   switch (e.st) {
     case 1: // preparazione dell'attacco (si vede dal bagliore)
-      e.stT -= dt; e.dx = ux; e.dy = uy;
+      e.stT -= dt; if (e.stT > CHARGE_LOCK || e.atk !== 1) { e.dx = ux; e.dy = uy; }
       if (e.stT <= 0) {
         switch (e.atk) {
           case 1: e.st = 2; e.stT = 0.8; e.combo = e.phase === 3 ? 2 : 1; Sound.sfx('roar'); break;
@@ -4584,7 +5445,7 @@ function aiBoss(e, dt, d, ux, uy) {
     case 2:
       e.stT -= dt; moveE(e, e.dx, e.dy, 215, dt);
       if (Math.random() < 42 * dt) spawnPart(e.x - e.dx * 10, e.y + 10, 0, -10, 0.4, '#dddddd', 2, 0);
-      if (e.stT <= 0) { if (--e.combo > 0) { e.st = 1; e.stT = 0.35; e.atk = 1; } else { e.st = 4; e.stT = 0.8; } }
+      if (e.stT <= 0) { if (--e.combo > 0) { e.st = 1; e.stT = 0.48; e.atk = 1; e.dx = ux; e.dy = uy; } else { e.st = 4; e.stT = 0.8; } }
       break;
     case 3:
       e.stT -= dt; e.fire -= dt;
@@ -4631,7 +5492,7 @@ function updateEnemies(dt) {
         case 'shooter': aiShooter(e, dt, d, ux, uy); break;
         case 'snake': aiSnake(e, dt, d, ux, uy); break;
         case 'gunner': aiGunner(e, dt, d, ux, uy); break;
-        case 'elite': aiElite(e, dt, d, ux, uy); break;
+        case 'mini': aiMini(e, dt, d, ux, uy); break;
         case 'boss': aiBoss(e, dt, d, ux, uy); break;
       }
     }
@@ -4645,8 +5506,8 @@ function updateEnemies(dt) {
       if (e.noSep && d < 70) e.noSep = false;      // le ondate in formazione si sciolgono quando arrivano addosso
     }
     // contatto con Giri (i nemici confusi non fanno male)
-    if (e.conf <= 0 && !pl.dead && e.touch <= 0 && d < e.r + pl.r) {
-      const boost = e.st === 2 ? (beh === 'charger' ? 1.5 : (beh === 'elite' || beh === 'boss') ? 1.3 : 1) : 1;
+    if (e.conf <= 0 && !pl.dead && e.touch <= 0 && d < e.r + pl.r && e.alt < 8) {
+      const boost = e.st === 2 ? (beh === 'charger' ? 1.5 : (beh === 'mini' || beh === 'boss') ? 1.3 : 1) : 1;
       hurtPlayer(e.dmg * run.dmgMul * boost, e.x, e.y);
       e.touch = e.boss || e.mini ? 0.7 : 0.5;
     }
@@ -4678,13 +5539,13 @@ function separateEnemies(dt) {
 function drawEnemy(c, e, ox, oy) {
   const set = e.spr, nf = set.fr[0].length, f = nf === 2 ? Math.floor(e.anim * (e.fly ? 12 : 6)) & 1 : Math.floor(e.anim * (e.fly ? 12 : 8)) % nf;
   const x = snap(e.x - ox), y = snap(e.y - oy);
-  const bob = e.fly ? Math.round(Math.sin(e.anim * 6) * 1.5) - 7 : 0;
+  const bob = (e.fly ? Math.round(Math.sin(e.anim * 6) * 1.5) - 7 : 0) - Math.round(e.alt);
   c.drawImage(e.flash > 0 ? set.wh[e.face][f] : set.fr[e.face][f], x - set.hw, y - set.hh + bob);
   const b = e.def.beh, top = y - set.hh + bob;
   if (e.mini && e.hp < e.maxhp) {   // barra della vita dei mini-boss
     R(c, x - 11, top - 6, 22, 4, '#0b0b14'); R(c, x - 10, top - 5, 20, 2, '#3a1010'); R(c, x - 10, top - 5, Math.round(20 * Math.max(0, e.hp / e.maxhp)), 2, '#ff8a3a');
   }
-  if ((e.st === 1 && (b === 'charger' || b === 'elite' || b === 'boss')) || (e.st === 2 && b === 'orbiter')) { // avviso di attacco imminente
+  if ((e.st === 1 && (b === 'charger' || b === 'mini' || b === 'boss')) || (e.st === 2 && b === 'orbiter')) { // avviso di attacco imminente
     const wy = top - (e.mini ? 15 : 9);
     drawTextAt(c, '!', x - 1, wy + 1, '#000000', 1);
     drawTextAt(c, '!', x - 2, wy, Math.floor(G.t * 16) & 1 ? '#ff4040' : '#ffe066', 1);
@@ -4710,7 +5571,7 @@ function eventRing(type, n) {
   }
   G.banner = { text: 'ACCERCHIATO!', sub: '', t: 1.8 }; Sound.sfx('alert');
 }
-function eventLine(type, n) {
+function eventLine(type, n, quiet) {
   const a0 = Math.random() * TAU, cx = pl.x + Math.cos(a0) * 270, cy = pl.y + Math.sin(a0) * 270;
   const hx = -Math.cos(a0), hy = -Math.sin(a0), px = -hy, py = hx, off = (Math.random() - 0.5) * 70;
   for (let i = 0; i < n; i++) {
@@ -4718,7 +5579,7 @@ function eventLine(type, n) {
     const e = spawnEnemy(type, cx + px * lat - hx * back, cy + py * lat - hy * back);
     if (e) { e.dx = hx; e.dy = hy; e.noSep = true; e.spd *= 1.05; }
   }
-  G.banner = { text: 'STORMO IN ARRIVO!', sub: '', t: 1.8 }; Sound.sfx('alert');
+  if (!quiet) { G.banner = { text: 'STORMO IN ARRIVO!', sub: '', t: 1.8 }; Sound.sfx('alert'); }
 }
 function eventArc(type, n) {
   const a0 = Math.random() * TAU;
@@ -4731,11 +5592,10 @@ function eventArc(type, n) {
 }
 function spawnMini(idx) {
   spawnRingPos(230, _sp);
-  const e = spawnEnemy(run.st.miniType, _sp.x, _sp.y);
+  const e = spawnEnemy(run.st.miniTypes[idx % run.st.miniTypes.length], _sp.x, _sp.y);
   if (!e) return;
-  e.hp = e.maxhp = Math.round(e.maxhp * (1 + 0.3 * idx));
-  e.name = run.st.miniNames[idx] || e.def.name;
-  G.banner = { text: 'MINI-BOSS!', sub: e.name, t: 2.4 };
+  e.hp = e.maxhp = Math.round(e.maxhp * DIFF.mini); e.cd = 1.2;
+  G.banner = { text: 'MINI-BOSS!', sub: e.name, t: 2.6 };
   Sound.sfx('roar');
 }
 function startBossFight() {
@@ -4745,7 +5605,7 @@ function startBossFight() {
   for (let i = 0; i < PR.length; i++) if (!PR[i].fr) PR[i].alive = false;
   spawnRingPos(210, _sp);
   const e = spawnEnemy(run.st.boss, _sp.x, _sp.y);
-  if (e) { e.hp = e.maxhp = Math.round(e.def.hp * hpMul(CFG.stageDuration) * 0.9); run.boss = e; e.cd = 1.5; }
+  if (e) { e.hp = e.maxhp = Math.round(e.def.hp * hpMul(CFG.stageDuration) * DIFF.boss); run.boss = e; e.cd = 1.5; }
   G.banner = { text: run.st.bossName, sub: run.st.bossSub, t: 3.4 };
   Music.play('boss'); Sound.sfx('roar'); G.shake = 4;
 }
@@ -4762,15 +5622,21 @@ function updateSpawner(dt) {
   const st = run.st, sc = run.sc, t = run.t;
   if (run.bossStarted) return;
   if (t >= CFG.stageDuration) { startBossFight(); return; }
-  const dens = 1 + (P.luck > 0 ? 0 : 0);
   const cap = CFG.maxEnemies - 24;
   for (let k = 0; k < st.spawns.length; k++) {
     const s = st.spawns[k], a = s.a * sc, b = s.b * sc;
     if (t < a || t >= b) continue;
-    const u = (t - a) / (b - a), rate = lerp(s.r0, s.r1, Math.pow(u, 1.5)) * dens; // curva: morbida all'inizio, orda nel finale
+    const u = (t - a) / (b - a), rate = lerp(s.r0, s.r1, Math.pow(u, 1.5)); // curva: morbida all'inizio, orda nel finale
     run.acc[k] += rate * dt;
     while (run.acc[k] >= 1) { run.acc[k] -= 1; if (run.nAlive < cap) spawnOne(s.type); }
   }
+  // folla minima: se i nemici vivi sono meno del dovuto ne arrivano subito altri. Lo schermo non
+  // resta mai vuoto, nemmeno quando la build li spazza via: più sei forte, più ne arrivano.
+  const need = crowdMin(st, t);
+  if (run.nAlive < need) {
+    run.refill += Math.min(DIFF.refill, 3 + (need - run.nAlive) * 0.5) * dt;
+    while (run.refill >= 1) { run.refill -= 1; spawnOne(pickSpawn(st, t, sc)); }
+  } else run.refill = 0;
   while (run.evIdx < st.events.length && st.events[run.evIdx].t * sc <= t) {
     const ev = st.events[run.evIdx++];
     if (ev.k === 'ring') eventRing(ev.type, ev.n); else if (ev.k === 'line') eventLine(ev.type, ev.n); else eventArc(ev.type, ev.n);
@@ -4997,12 +5863,13 @@ function startRun(si, ci) {
     stage: si, char: ci, st, t: 0, sc: CFG.stageDuration / 900, kills: 0, coins: 0, xp: 0, level: 1, need: CFG.xpNeed(1), pendingLv: 0,
     weapons: [], passives: [], banished: {}, rer: Save.up('rer'), ban: Save.up('ban'), wdmg: [0, 0, 0, 0, 0, 0, 0, 0],
     acc: st.spawns.map(() => 0), evIdx: 0, miniIdx: 0, cageIdx: 0, boss: null, bossStarted: false, bossDead: false, over: false, won: false, deadT: 0,
-    magnetAll: false, nAlive: 0, dmgMul: 1, earned: 0, chests: 0, bonus: 0,
+    magnetAll: false, nAlive: 0, dmgMul: 1, refill: 0, earned: 0, chests: 0, bonus: 0,
   };
   P = newP();
   pl.x = 0; pl.y = 0; pl.vx = 0; pl.vy = 0; pl.fx = 1; pl.fy = 0; pl.dashT = 0; pl.dashCd = 0; pl.inv = 0.8; pl.hurt = 0; pl.dead = false; pl.regenAcc = 0; pl.ice = 0; pl.ivx = 0; pl.ivy = 0;
   pl.maxhp = CFG.playerHp; pl.hp = CFG.playerHp;
-  addWeapon(CHARS[ci].weapon); recalcP(); pl.hp = pl.maxhp;
+  addWeapon(CHARS[ci].weapon); if (CHARS[ci].wlv) run.weapons[0].lv = CHARS[ci].wlv;   // Maki parte già con tre bacchette
+  recalcP(); pl.hp = pl.maxhp;
   cam.x = pl.x - VW / 2; cam.y = pl.y - VH / 2; resetAmbient();
   G.banner = null; G.toast = null; G.hitStop = 0; G.hitCd = 0; G.slow = 0; G.shake = 0; G.flash = 0; G.banishMode = false; BARR.on = false;
   Music.play(st.music);
@@ -5251,7 +6118,7 @@ function screenTitle(c) {
   c.drawImage(TITLEBG, 0, 0);
   for (let i = 0; i < 18; i++) { const x = (hash2(i, 7) * VW), y = (G.t * (12 + i % 6 * 3) + hash2(7, i) * VH) % VH; fillR(c, x, y, 1, 2, '#f7f3e8'); }
   // sagome dei nemici che circondano Giri
-  const names = ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'cittadino', 'cameriere', 'cliente', 'gatto', 'cittadino', 'capocameriere', 'cameriere'];
+  const names = ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'cittadino', 'cameriere', 'cliente', 'gatto', 'cittadino', 'capo', 'cameriere'];
   for (let i = 0; i < 12; i++) {
     const a = Math.PI * (0.05 + i / 11 * 0.9), x = VW / 2 + Math.cos(a + Math.PI) * 150 * (i % 2 ? 1 : 0.85), y = 176 + Math.sin(a) * 18 + (i % 3) * 4 - 6;
     const s = SPR.sil[names[i]], bob = Math.round(Math.sin(G.t * 3 + i) * 1.5);
@@ -5847,6 +6714,7 @@ function drawProjGlows16(c, ox, oy) {
     if (k === PK_FIRE) glow(c, snap(p.x - ox), snap(p.y - oy), 9, p.fr ? '#5aa9ff' : '#ff7a1a', 0.75);
     else if (k === PK_LASER) glow(c, snap(p.x - ox), snap(p.y - oy), 9, p.fr ? '#5aa9ff' : '#3fbf3f', 0.75);
     else if (k === PK_PELLET) glow(c, snap(p.x - ox), snap(p.y - oy), 6, p.fr ? '#5aa9ff' : '#ffd84a', 0.6);
+    else if (k >= PK_FEATH) glow(c, snap(p.x - ox), snap(p.y - oy), 8, p.fr ? '#5aa9ff' : k === PK_STAR ? '#ffd84a' : k === PK_VENOM ? '#b07ae0' : k === PK_ICE || k === PK_BUBBLE ? '#8fd3ff' : '#ff8a5a', 0.6);
   }
 }
 // Vignettatura retinata (dithering 4x4, come sulle console a 16 bit): scurisce appena gli angoli
@@ -5877,7 +6745,7 @@ function drawGameScene(c, overlay) {
   const ox = snap(pl.x) - snap(pl.x - cam.x) + sx, oy = snap(pl.y) - snap(pl.y - cam.y) + sy;
   drawGround(c, ox, oy); drawGroundAnim16(c, ox, oy);
   if (run.st.hazards) drawHazards(c, ox, oy);
-  drawPoison(c, ox, oy);
+  drawPoison(c, ox, oy); drawZones(c, ox, oy);
   drawAura(c, ox, oy);
   buildDrawList(ox, oy);
   drawShadows(c, ox, oy);
@@ -5964,7 +6832,7 @@ function updatePlayer(dt) {
   if (moving) { const l = Math.hypot(mx, my); pl.fx = mx / l; pl.fy = my / l; }
   pl.moving = moving && pl.dashT <= 0;
   if (Input.pressed.dash && Opt.dash && pl.dashCd <= 0 && pl.dashT <= 0) {
-    pl.dashT = CFG.dashDur; pl.dashCd = CFG.dashCd; pl.dashX = pl.fx; pl.dashY = pl.fy; pl.inv = Math.max(pl.inv, CFG.dashInv);
+    pl.dashT = CFG.dashDur; pl.dashCd = CFG.dashCd * (CHARS[run.char].dashCd || 1); pl.dashX = pl.fx; pl.dashY = pl.fy; pl.inv = Math.max(pl.inv, CFG.dashInv);
     Sound.sfx('dash'); burst(pl.x, pl.y + 3, 6, ['#ffffff', '#dddddd'], 30, 0.3, 2, 0);
   }
   let vx, vy;
@@ -5998,10 +6866,10 @@ function updatePlaying(dt) {
     if (!run.won && pl.dead) { run.deadT -= dt; if (run.deadT <= 0) gameOver(); }
     return;
   }
-  run.t += sdt; run.dmgMul = 1 + 0.04 * run.t / 60;
+  run.t += sdt; run.dmgMul = dmgMul(run.t);
   updatePlayer(sdt);
   if (run.st.hazards) { if (!pl.dead) hazardDamage(); updateHazardFx(sdt); }
-  updatePoison(sdt);
+  updatePoison(sdt); updateZones(sdt);
   gridBuild();
   updateAllies(sdt);
   updateWeapons(sdt);
@@ -6157,10 +7025,11 @@ function frame(ts) {
 function init() {
   Save.load();
   ssCap = clamp((Opt.cap | 0) + 1, 1, 5);          // a ogni avvio si riprova un gradino più su di quello che reggeva
-  buildSprites(); buildRpSprites(); buildGround(); buildWorldSprites(); buildTitleBg(); buildVignettes(); initPools();
+  buildSprites(); buildRpSprites(); buildMiniSprites(); buildGround(); buildWorldSprites(); buildTitleBg(); buildVignettes(); initPools();
   G.flash = 0; G.cards = []; G.chest = null; G.resetArm = 0; G.quitArm = 0; G.banishMode = false;
   Touch.init(); resize();
-  document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'PLAYING') pauseGame(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'PLAYING') pauseGame(); Sound.hush(document.hidden); });
+  setInterval(() => Music.update(), 50);           // la musica non dipende solo dai frame disegnati
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
   requestAnimationFrame(frame);
 }
