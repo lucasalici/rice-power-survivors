@@ -1,7 +1,32 @@
-# Rice Power Survivors: l'assalto al Riso Supremo
+# Rice Power Survivors
 
-Versione 1.0.
+### L'assalto al Riso Supremo
 
-**[Apri il sito](https://lucasalici.github.io/rice-power-survivors/)**
+Un gioco di sopravvivenza nell'universo di Rice Power. Affronta ondate di nemici, attraversa cinque ambientazioni e costruisci la tua strategia combinando personaggi, armi e potenziamenti.
 
-Il primo capitolo è [Rice Power](https://github.com/lucasalici/rice-power).
+**[Gioca a Rice Power Survivors](https://lucasalici.github.io/rice-power-survivors/)**
+
+## Cosa fa
+
+- Propone cinque ambientazioni, dalla città alla risaia di montagna, fino all'isola del vulcano e a Karaguashi.
+- Permette di scegliere tra cinque personaggi.
+- Combina dieci armi, dieci abilità passive e sei evoluzioni.
+- Introduce mini-boss con attacchi e schemi diversi.
+- Include alleati, un sistema di progressione e un finale.
+- Offre controlli touch e richiede di ruotare il dispositivo in orizzontale durante il gioco.
+
+## Com'è fatto
+
+Il gioco è contenuto in un singolo file HTML. La grafica è disegnata su Canvas 2D; musica ed effetti sono sintetizzati con la Web Audio API. Non utilizza librerie, immagini o audio esterni.
+
+## Il primo capitolo
+
+[Rice Power](https://github.com/lucasalici/rice-power) è il capitolo da cui nasce questo universo.
+
+## La filosofia
+
+Ogni progetto parte da idee mie. Poi le porto a più AI per lo sviluppo delle applicazioni, mettendo a confronto approcci e soluzioni differenti.
+
+Le scelte editoriali e la direzione artistica restano mie. E anche il gusto nel realizzare qualcosa che, da solo, non sarei riuscito a fare.
+
+Le AI mi servono per provare, discutere e costruire.
