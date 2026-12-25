@@ -39,7 +39,7 @@ Le AI mi servono per provare, discutere e costruire.
 
 Il codice è con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se lo riusi o lo modifichi, devi citare l'autore e condividere il risultato con la stessa licenza.
 
-I personaggi, i disegni, il logo e il nome "Rice Power" sono miei e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
+I personaggi, la trama e la direzione artistica sono miei e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
 
 Il gioco si ispira al genere dei "survivors-like", nato con Vampire Survivors. Personaggi, trama e direzione artistica sono miei. Codice, grafica e sviluppo sono assistiti da Claude, secondo [la filosofia](#la-filosofia) di questi progetti.
 
