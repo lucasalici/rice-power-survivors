@@ -1,3 +1,5 @@
+[![La schermata iniziale di Rice Power Survivors: il sushi armato davanti al ristorante Karaguashi](anteprima.png)](https://lucasalici.github.io/rice-power-survivors/)
+
 # Rice Power Survivors
 
 ### L'assalto al Riso Supremo
