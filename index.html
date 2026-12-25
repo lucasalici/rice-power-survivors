@@ -110,7 +110,7 @@
 // ---------------------------------------------------------------------------
 // 1. CONFIG
 // ---------------------------------------------------------------------------
-const VW = 384, VH = 216, VERSION = '3.0';
+const VW = 384, VH = 216, VERSION = '3.1';
 const CFG = {
   stageDuration: 900,            // secondi (15 minuti): configurabile
   maxEnemies: 400, maxProj: 640, maxGems: 420, maxParticles: 420, maxFx: 140, maxNums: 36, maxPickups: 28,
@@ -347,8 +347,27 @@ const Sound = {
   ctx: null, master: null, sfxBus: null, musBus: null, ready: false, noiseBuf: null,
   voices: 0, maxVoices: 22, last: {}, gemStep: 0, gemT: -9,
   MIN: { hit: 0.045, kill: 0.07, shoot: 0.06, whip: 0.12, boom: 0.09, miso: 0.25, gem: 0.025, coin: 0.05, hurt: 0.1, tick: 0.08 },
+  keep: null,
+  // iPhone: di suo l'audio web segue l'interruttore del silenzioso. Così invece suona come un video
+  session() {
+    const on = Opt.music > 0 || Opt.sfx > 0;
+    if (navigator.audioSession) { try { navigator.audioSession.type = on ? 'playback' : 'ambient'; } catch (e) {} return; }
+    const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (!ios) return;
+    // iOS più vecchi: un elemento audio muto in ciclo sposta tutto sul canale multimediale
+    if (!this.keep) {
+      const n = 4000, b = new Uint8Array(44 + n), v = new DataView(b.buffer), tag = (at, t) => { for (let i = 0; i < t.length; i++) b[at + i] = t.charCodeAt(i); };
+      tag(0, 'RIFF'); v.setUint32(4, 36 + n, true); tag(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); tag(36, 'data'); v.setUint32(40, n, true);
+      b.fill(128, 44);
+      this.keep = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' })));
+      this.keep.loop = true; this.keep.setAttribute('playsinline', '');
+    }
+    if (!on) this.keep.pause(); else if (this.keep.paused && !document.hidden) { const p = this.keep.play(); if (p && p.catch) p.catch(() => {}); }
+  },
   init() {
     if (this.ready) return;
+    this.session();
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
@@ -364,13 +383,14 @@ const Sound = {
       this.setVolumes();
     } catch (e) { this.ready = false; }
   },
-  resume() { if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') { try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } },
+  resume() { if (this.ready) this.session(); if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') { try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } },
   // scheda nascosta o app in secondo piano: l'audio si ferma del tutto e riprende dallo stesso punto
-  hush(on) { if (!this.ctx || this.ctx.state === 'closed') return; try { const p = on ? this.ctx.suspend() : this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} },
+  hush(on) { if (!this.ctx || this.ctx.state === 'closed') return; if (on) { if (this.keep) this.keep.pause(); } else this.session(); try { const p = on ? this.ctx.suspend() : this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} },
   setVolumes() {
     if (!this.ready) return;
     this.sfxBus.gain.value = Opt.sfx / 10 * 0.9;
     this.musBus.gain.value = Opt.music / 10 * 0.75;
+    this.session();
   },
   // Oscillatore con glissando f0 -> f1 e inviluppo esponenziale
   tone(type, f0, f1, dur, vol, delay = 0) {
