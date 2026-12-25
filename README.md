@@ -4,26 +4,29 @@
 
 ### L'assalto al Riso Supremo
 
-Un gioco di sopravvivenza nell'universo di Rice Power. Affronta ondate di nemici, attraversa cinque ambientazioni e costruisci la tua strategia combinando personaggi, armi e potenziamenti.
+Un gioco di sopravvivenza nell'universo di Rice Power. Ondate di nemici da superare in cinque ambientazioni: la strategia la costruisci tu, combinando personaggi, armi e potenziamenti.
 
 Storia e personaggi nati con mio figlio, partendo da un'idea sviluppata su PICO-8.
 
 **[Gioca a Rice Power Survivors](https://lucasalici.github.io/rice-power-survivors/)**
 
-## Cosa fa
+## Cosa c'è dentro
 
-- Propone cinque ambientazioni, dalla città alla risaia di montagna, fino all'isola del vulcano e a Karaguashi.
-- Permette di scegliere tra cinque personaggi.
-- Combina dieci armi, dieci abilità passive e sei evoluzioni.
-- Introduce mini-boss con attacchi e schemi diversi.
-- Include alleati, un sistema di progressione e un finale.
-- Offre controlli touch e richiede di ruotare il dispositivo in orizzontale durante il gioco.
-- Condivide con Rice Power 3.0 personaggi, disegno, logo e menu: che i due giochi siano della stessa famiglia è una scelta di direzione artistica.
-- Nasconde tre semi d'oro in ogni partita, e dopo ogni attacco lascia il boss scoperto per un momento.
+- Cinque ambientazioni, dalla città alla risaia di montagna, fino all'isola del vulcano e a Karaguashi.
+- Cinque personaggi tra cui scegliere.
+- Dieci armi, dieci abilità passive e sei evoluzioni.
+- Mini-boss con attacchi e schemi diversi.
+- Alleati, un sistema di progressione e un finale.
+- Tre semi d'oro nascosti in ogni partita.
+- Dopo ogni attacco il boss resta scoperto per un momento.
+
+Su smartphone e tablet ci sono i comandi touch e si gioca in orizzontale.
+
+Personaggi, disegno, logo e menu sono gli stessi di Rice Power: che i due giochi siano della stessa famiglia è una scelta di direzione artistica.
 
 ## Com'è fatto
 
-Il gioco è contenuto in un singolo file HTML. La grafica è disegnata su Canvas 2D; musica ed effetti sono sintetizzati con la Web Audio API. Non utilizza librerie, immagini o audio esterni.
+Il gioco sta in un solo file HTML. La grafica è disegnata su Canvas 2D, musica ed effetti sono sintetizzati con la Web Audio API. Non usa librerie, immagini o audio esterni.
 
 ## Il primo capitolo
 
@@ -43,6 +46,6 @@ Il codice è con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se lo r
 
 I personaggi, la trama e la direzione artistica sono miei e di mio figlio e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
 
-Il gioco si ispira al genere dei "survivors-like", nato con Vampire Survivors. Codice, grafica e sviluppo sono assistiti da Claude, secondo [la filosofia](#la-filosofia) di questi progetti.
+Il gioco si ispira al genere dei “survivors-like”, nato con *Vampire Survivors*. Codice, grafica e sviluppo sono assistiti da Claude, secondo [la filosofia](#la-filosofia) di questi progetti.
 
 Un progetto di [Luca Salici](https://www.lucasalici.it/).
