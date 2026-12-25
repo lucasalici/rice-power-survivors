@@ -41,4 +41,6 @@ Il codice è con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se lo r
 
 I personaggi, i disegni, il logo e il nome "Rice Power" sono miei e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
 
+Il gioco si ispira al genere dei "survivors-like", nato con Vampire Survivors. Codice e grafica sono miei.
+
 Un progetto di [Luca Salici](https://www.lucasalici.it/).
