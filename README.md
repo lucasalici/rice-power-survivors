@@ -14,6 +14,8 @@ Un gioco di sopravvivenza nell'universo di Rice Power. Affronta ondate di nemici
 - Introduce mini-boss con attacchi e schemi diversi.
 - Include alleati, un sistema di progressione e un finale.
 - Offre controlli touch e richiede di ruotare il dispositivo in orizzontale durante il gioco.
+- Condivide con Rice Power 3.0 personaggi, disegno, logo e menu: che i due giochi siano della stessa famiglia è una scelta di direzione artistica.
+- Nasconde tre semi d'oro in ogni partita, e dopo ogni attacco lascia il boss scoperto per un momento.
 
 ## Com'è fatto
 

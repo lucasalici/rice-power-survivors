@@ -110,7 +110,7 @@
 // ---------------------------------------------------------------------------
 // 1. CONFIG
 // ---------------------------------------------------------------------------
-const VW = 384, VH = 216, VERSION = '2.2';
+const VW = 384, VH = 216, VERSION = '3.0';
 const CFG = {
   stageDuration: 900,            // secondi (15 minuti): configurabile
   maxEnemies: 400, maxProj: 640, maxGems: 420, maxParticles: 420, maxFx: 140, maxNums: 36, maxPickups: 28,
@@ -684,8 +684,16 @@ const Music = {
     const j = idx - 2, down = j < 0 ? sc[j + 7] - 12 : sc[j];
     return midi - (pc - down);
   },
+  playCalm(tr, i, s, t, sd) { // poche note morbide e tante pause
+    const ch = tr.chord[i], ev = tr.leadEv[i];
+    if (s === 0 || s === 8) this.bass(pcInRange(ch.root, 40), t, sd * 6, 0.13);
+    if (s === 0) { const gr = pcInRange(ch.root, 52); this.guitar([gr, gr + 7, gr + 12], t, sd * 14, 0.3, false); }
+    if (s % 8 === 4) this.drum('h', t);
+    if (ev) this.lead(ev.midi, t, Math.max(sd * 0.8, ev.len * sd - 0.012), 0.08);
+  },
   playStep(tr, step, t, sd) {
     const i = step % tr.steps, s = i % 16, bar = (i / 16) | 0, pass = Math.floor(step / tr.steps);
+    if (Opt.calm) { this.playCalm(tr, i, s, t, sd); return; }
     const ch = tr.chord[i], dp = DRUM_STYLES[tr.drums] || DRUM_STYLES.rock;
     const bigFill = bar % 8 === 7 && s >= 12, smallFill = bar % 4 === 3 && bar % 8 !== 7 && s >= 14;
     if (s === 0 && bar % 8 === 0) this.drum('c', t);
@@ -962,7 +970,7 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 120));
 // ---------------------------------------------------------------------------
 // 4. META - salvataggio (tutte le chiavi hanno il prefisso "rps_"), opzioni, Dispensa
 // ---------------------------------------------------------------------------
-const Opt = { music: 7, sfx: 8, dash: true, numbers: true, shake: true, smooth: true, cap: 5 };
+const Opt = { music: 7, sfx: 8, dash: true, numbers: true, shake: true, smooth: true, cap: 5, calm: false };
 const SHOP = [
   { id: 'hp',   name: 'RISO GENUINO',      desc: '+10% VITA MASSIMA',        max: 5, cost: [50, 100, 180, 300, 480] },
   { id: 'dmg',  name: 'WASABI FRESCO',     desc: '+6% DANNO DELLE ARMI',     max: 5, cost: [60, 120, 210, 340, 520] },
@@ -977,7 +985,7 @@ const Save = {
   d: null,
   defaults() {
     return { v: 1, coins: 0, up: { hp: 0, dmg: 0, spd: 0, mag: 0, reg: 0, luck: 0, rer: 0, ban: 0 },
-      stages: [true, false, false, false, false], chars: [true, false, false, false, false],
+      sesami: [0, 0, 0, 0, 0], stages: [true, false, false, false, false], chars: [true, false, false, false, false],
       best: [0, 0, 0, 0, 0], kills: 0, wins: 0, runs: 0, seenStory: false, sel: { c: 0, s: 0 } };
   },
   load() {
@@ -1029,28 +1037,40 @@ function toneId(col) {
   if (id !== undefined) return id;
   id = TONE.base.length; TONE.ids.set(col, id);
   TONE.base.push(col);
-  TONE.light.push(mixHex(col, '#fff6dc', 0.38));
-  TONE.dark.push(mixHex(col, '#1e1736', 0.36));
-  TONE.outl.push(mixHex(col, '#100c1a', 0.84));
+  TONE.light.push(mixHex(col, '#fff6dc', 0.4));
+  TONE.dark.push(mixHex(col, '#33185a', 0.32));
+  TONE.outl.push(mixHex(col, '#2a0e42', 0.66));
   return id;
 }
 const tLight = col => TONE.light[toneId(col)];
 const tDark = col => TONE.dark[toneId(col)];
 
-const FXMAX = 4096;
+const FXMAX = 12000;
+// Luce di ogni zona sui personaggi: [luce dall'alto, riflesso dal basso]
+const ZONE_LIGHT = { city: ['#ffd9a0', '#7a6ab8'], restaurant: ['#ffe0a8', '#c06a40'], park: ['#e0a8ff', '#40d8c0'], risaia: ['#fff2b0', '#8fc25a'], vulcano: ['#ffb46a', '#ff4a28'], invasa: ['#dca4ff', '#30e0c0'], karaguashi: ['#ffe4b0', '#c86a48'] };
+const ZONE_TONES = {};
+function zoneTones() {
+  const name = SPRZONE, key = name.split('_')[0];
+  let z = ZONE_TONES[key]; if (z) return z;
+  const l = ZONE_LIGHT[key] || ZONE_LIGHT.city;
+  return (ZONE_TONES[key] = { light: [], dark: [], key: l[0], bounce: l[1] });
+}
 const FXS = {
   on: true,
   outlCol: null, // colore di contorno forzato (per la goccia di soia)
+  plain: false,  // true: solo riduzione a pixel interi (sprite ingranditi nello stile classico), senza contorno né luce
   n: 0, rx: new Int16Array(FXMAX), ry: new Int16Array(FXMAX), rw: new Int16Array(FXMAX), rh: new Int16Array(FXMAX), rc: new Uint16Array(FXMAX),
   hash: 0, minX: 0, minY: 0, maxX: 0, maxY: 0,
   raw: [], rawN: 0, pts: new Float32Array(1024), ptm: new Uint8Array(512), ptN: 0,
-  grid: new Uint16Array(220 * 220), out: new Int16Array(30010), tmp: { h: 0, n: -1, cnt: 0, buf: null },
+  grid: new Uint16Array(360 * 360), out: new Int16Array(60010), cur: 1, tmp: { h: 0, n: -1, cnt: 0, buf: null },
   runA: new Int16Array(960), runB: new Int16Array(960),
 
-  begin() {
-    this.n = 0; this.rawN = 0; this.ptN = 0; this.hash = 0x2f0b3d1;
+  // hd: disegna un personaggio con più pixel (2x, oppure 3x se il canvas è 3x)
+  begin(hd) {
+    this.cur = hd && !this.plain ? SPRK : 1;
+    this.n = 0; this.rawN = 0; this.ptN = 0; this.hash = (this.plain ? 0x51ab3c7 : 0x2f0b3d1) + this.cur * 977;
     this.minX = 30000; this.minY = 30000; this.maxX = -30000; this.maxY = -30000;
-    FXR.reset();
+    FXR.reset(); FXR.a = FXR.d = this.cur;
     return FXR;
   },
   // operazione "grezza" (trasparenze, percorsi, immagini): riprodotta così com'è, sotto o sopra lo sprite
@@ -1066,6 +1086,8 @@ const FXS = {
   // Chiude la registrazione e disegna lo sprite su c, spostato di (ox, oy).
   // cache: oggetto {h,n,cnt,buf} dell'entità (o null): se lo sprite è identico si riusa.
   end(c, ox, oy, cache) {
+    const k = this.cur;
+    if (k > 1) { c.save(); c.translate(ox, oy); c.scale(1 / k, 1 / k); ox = 0; oy = 0; }
     if (this.rawN) this.replayRaw(c, ox, oy, false);
     if (this.n) {
       let L = cache || this.tmp;
@@ -1073,10 +1095,11 @@ const FXS = {
       if (L) this.emit(c, L, ox, oy); else this.replayPlain(c, ox, oy);
     } else if (cache) { cache.n = -1; cache.cnt = 0; }
     if (this.rawN) this.replayRaw(c, ox, oy, true);
+    if (k > 1) c.restore();
   },
   build(L) {
     const x0 = this.minX - 1, y0 = this.minY - 1, gw = this.maxX - this.minX + 2, gh = this.maxY - this.minY + 2;
-    if (gw > 220 || gh > 220 || gw < 3 || gh < 3) return null;
+    if (gw > 360 || gh > 360 || gw < 3 || gh < 3) return null;
     const g = this.grid, N = gw * gh, rx = this.rx, ry = this.ry, rw = this.rw, rh = this.rh, rc = this.rc;
     g.fill(0, 0, N);
     // rasterizza: l'ultimo rettangolo disegnato vince, come sul canvas
@@ -1085,6 +1108,7 @@ const FXS = {
       let p = (ry[i] - y0) * gw + (rx[i] - x0);
       for (let k = rh[i]; k > 0; k--, p += gw) g.fill(v, p, p + w);
     }
+    if (!this.plain) {
     // luce radente sui bordi della sagoma; i pixel isolati (scintille) restano puri
     for (let y = 1; y < gh - 1; y++) {
       let p = y * gw + 1;
@@ -1108,9 +1132,10 @@ const FXS = {
         if (nb) g[p] = (nb & 0x7ffc) | 3;
       }
     }
+    }
     // righe -> rettangoli, unendo in verticale le strisce identiche
     const out = this.out; let cnt = 0, A = this.runA, B = this.runB, an = 0;
-    for (let y = 0; y < gh && cnt < 5990; y++) {
+    for (let y = 0; y < gh && cnt < 11990; y++) {
       let p = y * gw, x = 0, bn = 0, ai = 0;
       while (x < gw) {
         const v = g[p] & 0x7fff; if (!v) { x++; p++; continue; }
@@ -1119,13 +1144,13 @@ const FXS = {
         while (ai < an && A[ai * 3] < x) ai++;
         let k;
         if (ai < an && A[ai * 3] === x && A[ai * 3 + 1] === x2 - x && out[A[ai * 3 + 2] * 5 + 4] === v) { k = A[ai * 3 + 2]; out[k * 5 + 3]++; }
-        else { if (cnt >= 5990) break; k = cnt++; const q = k * 5; out[q] = x + x0; out[q + 1] = y + y0; out[q + 2] = x2 - x; out[q + 3] = 1; out[q + 4] = v; }
+        else { if (cnt >= 11990) break; k = cnt++; const q = k * 5; out[q] = x + x0; out[q + 1] = y + y0; out[q + 2] = x2 - x; out[q + 3] = 1; out[q + 4] = v; }
         if (bn < 320) { B[bn * 3] = x; B[bn * 3 + 1] = x2 - x; B[bn * 3 + 2] = k; bn++; }
         x = x2;
       }
       const t = A; A = B; B = t; an = bn;
     }
-    L.h = this.hash; L.n = this.n; L.cnt = cnt;
+    L.h = this.hash; L.n = this.n; L.cnt = cnt; L.k = this.cur;
     if (L === this.tmp) L.buf = out;
     else { if (!L.buf || L.buf.length < cnt * 5) L.buf = new Int16Array(Math.max(200, cnt * 5 + 60)); L.buf.set(out.subarray(0, cnt * 5)); }
     return L;
@@ -1133,12 +1158,18 @@ const FXS = {
   emit(c, L, ox, oy) {
     const b = L.buf, base = TONE.base, light = TONE.light, dark = TONE.dark, outl = TONE.outl;
     let last = -1;
+    const Z = L.k > 1 ? zoneTones() : null; // i personaggi prendono la luce della zona
     for (let i = 0, q = 0; i < L.cnt; i++, q += 5) {
       const v = b[q + 4];
-      if (v !== last) { const id = (v >> 2) - 1, k = v & 3; c.fillStyle = k === 0 ? base[id] : k === 1 ? light[id] : k === 2 ? dark[id] : (this.outlCol || outl[id]); last = v; }
+      if (v !== last) { const id = (v >> 2) - 1, k = v & 3; let col = k === 0 ? base[id] : k === 1 ? light[id] : k === 2 ? dark[id] : (this.outlCol || outl[id]);
+        if (Z && k === 1) col = Z.light[id] || (Z.light[id] = mixHex(base[id], Z.key, 0.45));
+        else if (Z && k === 2) col = Z.dark[id] || (Z.dark[id] = mixHex(dark[id], Z.bounce, 0.24));
+        c.fillStyle = col; last = v; }
       c.fillRect(b[q] + ox, b[q + 1] + oy, b[q + 2], b[q + 3]);
     }
   },
+  // scrive la registrazione a piena risoluzione (per preparare gli sprite in anticipo)
+  stamp(c, ox, oy) { const L = this.build(this.tmp); if (L) this.emit(c, L, ox, oy); else this.replayPlain(c, ox, oy); },
   // sagoma in tinta unita (scie della schivata)
   emitFlat(c, L, ox, oy, col, alpha) {
     const b = L.buf; c.fillStyle = col; c.globalAlpha = alpha;
@@ -1175,6 +1206,7 @@ const FXS = {
   },
 };
 // Il contesto finto: stessa interfaccia del canvas 2D per la parte usata dagli sprite
+const rsym = v => (v < 0 ? -Math.round(-v) : Math.round(v)); // arrotonda le metà lontano dallo zero: sinistra e destra restano uguali
 const FXR = {
   fillStyle: '#000000', globalAlpha: 1, globalCompositeOperation: 'source-over', imageSmoothingEnabled: false,
   a: 1, d: 1, e: 0, f: 0, rot: null, stack: [], sp: 0, p0: 0,
@@ -1205,7 +1237,7 @@ const FXR = {
   fillRect(x, y, w, h) {
     const fs = this.fillStyle;
     if (!this.rot && this.globalAlpha >= 0.999 && typeof fs === 'string' && fs.charCodeAt(0) === 35 && (fs.length === 7 || fs.length === 4) && this.globalCompositeOperation === 'source-over') {
-      let x0 = Math.round(this.a * x + this.e), x1 = Math.round(this.a * (x + w) + this.e), y0 = Math.round(this.d * y + this.f), y1 = Math.round(this.d * (y + h) + this.f);
+      let x0 = rsym(this.a * x + this.e), x1 = rsym(this.a * (x + w) + this.e), y0 = rsym(this.d * y + this.f), y1 = rsym(this.d * (y + h) + this.f);
       if (x1 < x0) { const t = x0; x0 = x1; x1 = t; }
       if (y1 < y0) { const t = y0; y0 = y1; y1 = t; }
       const i = FXS.n;
@@ -1237,6 +1269,7 @@ const FXR = {
 // Per le funzioni di disegno chiamate fuori dal ciclo di gioco (schermate, HUD, mappe):
 // registrano se stesse e si ridisegnano con contorno e ombreggiatura.
 function fxSelf(c, fn, a, b, d, e, f) { const R = FXS.begin(); fn(R, a, b, d, e, f); FXS.end(c, 0, 0, null); }
+function fxChar(c, fn, a, b, d, e, f) { const R = FXS.begin(true); fn(R, a, b, d, e, f); FXS.end(c, 0, 0, null); }
 function fxCache(o) { return o._fx || (o._fx = { h: 0, n: -1, cnt: 0, buf: null }); }
 
 // Aloni luminosi sommati al colore sottostante (le "trasparenze" dei 16-bit): sprite precalcolati
@@ -1321,7 +1354,7 @@ function tint16(cv, tn) {
 // I personaggi disegnati a rettangoli (Giri e compagni) passano dallo SpriteFX: registrati attorno
 // all'origine e "timbrati" alla posizione fine, come in Rice Power. o.fxc = cache della posa.
 function heroFx(c, fn, x, y, a, b, d) {
-  const ga = c.globalAlpha, Q = FXS.begin();
+  const ga = c.globalAlpha; SPRK = spriteK(); const Q = FXS.begin(true);
   fn(Q, 0, 0, a, b, d);
   const o = d || a;
   FXS.end(c, x, y, (o && o.fxc) || null);
@@ -1334,12 +1367,13 @@ function heroFx(c, fn, x, y, a, b, d) {
 const SHIRTS = ['#4a6fa5', '#c0392b', '#27ae60', '#e67e22', '#8e44ad'];
 const HAIRS = ['#222222', '#6b4a2a', '#c9a24a', '#8a3a1a', '#555555'];
 function drawHuman(c, x, y, e, opt) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawHuman, x, y, e, opt); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawHuman, x, y, e, opt); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   if (e.state === 'windup') x += Math.round(rnd(-1, 1));
   const walk = e.moving ? Math.sin(e.anim * 12) : 0;
   const legA = Math.max(0, Math.round(walk * 2)), legB = Math.max(0, Math.round(-walk * 2));
   shadowBlob(c, x, y, 6, 2);
+  if (hdOn(c)) { hdHuman(c, x, y, e, opt, HF(e)); return; }
   fillR(c, x - 4, y - 5 + legA, 3, 5 - legA, F(opt.pants)); fillR(c, x + 1, y - 5 + legB, 3, 5 - legB, F(opt.pants));
   const bw = opt.chubby ? 12 : 10, bx = x - bw / 2;
   fillR(c, bx, y - 11, bw, 7, F(opt.shirt));
@@ -1358,24 +1392,35 @@ function drawHuman(c, x, y, e, opt) {
   fillR(c, x - 2, y - 13, 4, open, F('#8b1a1a')); fillR(c, x - 2, y - 13, 4, 1, F('#ffffff'));
   if (e.state === 'charge') { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(x - e.dirx * (8 + i * 5) - 3), Math.round(y - 12 + i * 4), 6, 1); }
 }
+// Disegna uno sprite ingrandito k volte nelle scene (gli umani sono giganti accanto a un sushi).
+// Il contorno resta spesso quanto quello di Giri e Onigiri, disegnati al doppio.
+function drawBig(c, fn, x, y, k, a, b) {
+  c.save(); c.translate(x, y);
+  if (FXS.on) { c.scale(2, 2); const R = FXS.begin(true); R.scale(k / 2, k / 2); fn(R, 0, 0, a, b); FXS.end(c, 0, 0, null); }
+  else { c.scale(k, k); fn(c, 0, 0, a, b); }
+  c.restore();
+}
 function drawTray(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawTray, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawTray, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { hdTray(c, x, y, e, HF(e)); return; }
   const tx = x + 9 * e.facing, ty = y - 15;
   blob(c, tx, ty, 5, 2, F('#9a9aa8')); fillR(c, tx - 2, ty - 2, 5, 1, F('#ffffff')); fillR(c, tx - 1, ty - 3, 3, 1, F('#f08a4b'));
   fillR(c, tx - (e.facing > 0 ? 3 : -2), ty + 1, 1, 4, F('#f1c27d'));
 }
 function drawChopsticksHand(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawChopsticksHand, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawChopsticksHand, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { hdChopsticks(c, x, y, e, HF(e)); return; }
   const hx = x + 8 * e.facing, raise = e.throwT > 0 ? -4 : 0;
   fillR(c, hx, y - 14 + raise, 1, 6, F('#c99a5f')); fillR(c, hx + 2, y - 14 + raise, 1, 6, F('#c99a5f'));
 }
 function drawCat(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawCat, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawCat, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const fur = e.seed > 0.5 ? '#9a9aa6' : '#e08a3a', dark = e.seed > 0.5 ? '#6e6e7a' : '#b86a2a';
   shadowBlob(c, x, y, 6, 2);
+  if (hdOn(c)) { hdCat(c, x, y, e, HF(e)); return; }
   const stretch = e.state === 'pounce' ? 3 : 0, crouch = e.state === 'crouch' ? 1 : 0;
   fillR(c, x - 5 - stretch, y - 5 + crouch, 10 + stretch * 2, 4 - crouch, F(fur));
   const hx = e.facing >= 0 ? x + 3 : x - 8;
@@ -1389,8 +1434,9 @@ function drawCat(c, x, y, e) {
   fillR(c, x - 2, y - 5 + crouch, 1, 2, F(dark)); fillR(c, x + 1, y - 5 + crouch, 1, 2, F(dark));
 }
 function drawPigeon(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawPigeon, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawPigeon, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { hdPigeon(c, x, y, e, HF(e)); return; }
   const by = y - Math.round(e.alt) - 3, right = e.dirx >= 0;
   const flap = Math.sin(e.anim * 18) > 0;
   fillR(c, x - 4, by - 3, 8, 4, F('#8a8a96'));
@@ -1403,12 +1449,13 @@ function drawPigeon(c, x, y, e) {
 }
 // Cervo: corpo orizzontale, corna, muso verso dove guarda. In carica abbassa la testa.
 function drawDeer(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawDeer, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawDeer, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const fur = '#8b5a2b', light = '#b07a45', dark = '#5a3a1e', ant = '#d9b382';
   const r = e.facing >= 0, run = e.state === 'charge', walk = e.moving ? Math.sin(e.anim * (run ? 24 : 12)) : 0;
   if (e.state === 'windup') x += Math.round(rnd(-1, 1));
   shadowBlob(c, x, y, 7, 2);
+  if (hdOn(c)) { hdDeer(c, x, y, e, HF(e)); return; }
   const la = Math.round(walk * 2), lb = -la;
   fillR(c, x - 5, y - 4 + Math.max(0, la), 2, 4 - Math.max(0, la), F(dark)); fillR(c, x - 2, y - 4 + Math.max(0, lb), 2, 4 - Math.max(0, lb), F(dark));
   fillR(c, x + 1, y - 4 + Math.max(0, lb), 2, 4 - Math.max(0, lb), F(dark)); fillR(c, x + 4, y - 4 + Math.max(0, la), 2, 4 - Math.max(0, la), F(dark));
@@ -1428,11 +1475,12 @@ function drawDeer(c, x, y, e) {
 }
 // Lupo: basso e allungato, occhi gialli, denti quando balza
 function drawWolf(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawWolf, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawWolf, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const fur = '#6e6e7a', dark = '#50505c', light = '#9a9aa6';
   const r = e.facing >= 0, lunge = e.state === 'lunge', crouch = e.state === 'crouch' ? 1 : 0;
   shadowBlob(c, x, y, 6, 2);
+  if (hdOn(c)) { hdWolf(c, x, y, e, HF(e)); return; }
   const run = e.moving ? Math.round(Math.sin(e.anim * 20) * 2) : 0, st = lunge ? 3 : 0;
   fillR(c, x - 4, y - 3 + Math.max(0, run), 2, 3 - Math.max(0, run), F(dark)); fillR(c, x + 2, y - 3 + Math.max(0, -run), 2, 3 - Math.max(0, -run), F(dark));
   fillR(c, x - 5 - st, y - 7 + crouch, 10 + st * 2, 4 - crouch, F(fur));
@@ -1448,7 +1496,7 @@ function drawWolf(c, x, y, e) {
 }
 // Orso (e Grande Orso in scala 2): pesante, zampata, salto, stordimento
 function drawBear(c, x, y, e, big) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawBear, x, y, e, big); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawBear, x, y, e, big); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const fur = big ? '#4a2e14' : '#5a3a1e', light = big ? '#8b5a2b' : '#8b6d3a', dark = big ? '#2e1c0c' : '#3a2410';
   const r = e.facing >= 0, s = big ? 2 : 1, alt = Math.round(e.alt || 0);
@@ -1456,6 +1504,7 @@ function drawBear(c, x, y, e, big) {
   c.save(); c.translate(x, y - alt); c.scale(s, s);
   if (e.state === 'windup' || e.state === 'roar') c.translate(Math.round(rnd(-1, 1)), 0);
   const walk = e.moving ? Math.round(Math.sin(e.anim * 9) * 1.5) : 0;
+  if (hdOn(c)) hdBear(c, e, big, HF(e), r, walk); else {
   fillR(c, -6, -3 + Math.max(0, walk), 3, 3 - Math.max(0, walk), F(dark)); fillR(c, 3, -3 + Math.max(0, -walk), 3, 3 - Math.max(0, -walk), F(dark));
   fillR(c, -7, -10, 14, 8, F(fur)); fillR(c, -6, -11, 12, 1, F(fur));
   fillR(c, -3, -6, 6, 3, F(light));
@@ -1479,17 +1528,19 @@ function drawBear(c, x, y, e, big) {
     fillR(c, -8, -11, 2, 4, F(fur)); fillR(c, 6, -11, 2, 4, F(fur)); // zampe aperte in volo
   }
   if (e.state === 'charge') { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(-e.dirx * (10 + i * 5) - 3), -12 + i * 4, 6, 1); }
+  }
   c.restore();
   if (e.state === 'sleep' && Math.sin(e.anim * 2) > 0) drawText(c, 'Z', x + 14 + Math.round(Math.sin(e.anim * 3) * 2), y - 50 + Math.round(Math.sin(e.anim * 2) * 3), '#dddddd', 1, 'center');
 }
 // Calamaro di Fuoco: mantello arancione, occhioni, tentacoli che ondeggiano, fiammella in testa
 function drawSquid(c, x, y, e, big) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawSquid, x, y, e, big); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawSquid, x, y, e, big); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const s = big ? 2 : 1, body = big ? '#d9442b' : '#f06a2b', dark = big ? '#9a2a1a' : '#c0392b', light = big ? '#f06a2b' : '#ffb347';
   if (!big) shadowBlob(c, x, y, 6, 2);
   c.save(); c.translate(x, y); c.scale(s, s);
   const puff = (e.state === 'windup' || e.recoilT > 0) ? 1 : 0, bob = Math.round(Math.sin(e.anim * 3) * 1);
+  if (hdOn(c)) hdSquid(c, e, big, HF(e)); else {
   // tentacoli
   for (let i = 0; i < (big ? 6 : 4); i++) {
     const tx = -5 + i * (big ? 2 : 3.3), w = Math.sin(e.anim * 5 + i * 1.3);
@@ -1509,14 +1560,16 @@ function drawSquid(c, x, y, e, big) {
   const fl = Math.floor(e.anim * 14) % 2;
   fillR(c, -1, -17 + bob - fl, 2, 3 + fl, F('#ff7a1a')); fillR(c, 0, -18 + bob - fl, 1, 2, F('#ffd84a'));
   if (big) { fillR(c, -4, -16 + bob + fl, 2, 3, F('#ff7a1a')); fillR(c, 3, -16 + bob - fl, 2, 3, F('#ff7a1a')); fillR(c, -1, -20 + bob - fl, 1, 2, F('#fff8d0')); }
+  }
   c.restore();
 }
 // Serpente Velenoso: testa e segmenti che seguono un'onda
 function drawSnake(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawSnake, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawSnake, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const dx = e.dirx || e.facing || 1, dy = e.diry || 0, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
   shadowBlob(c, x, y, 6, 2);
+  if (hdOn(c)) { hdSnake(c, x, y, e, HF(e)); return; }
   for (let i = 4; i >= 1; i--) { // coda -> testa
     const w = Math.sin(e.wig - i * 1.1) * 3, sx = Math.round(x - ux * i * 3 - uy * w), sy = Math.round(y - 3 - uy * i * 3 + ux * w);
     const sz = i === 4 ? 2 : 3;
@@ -1530,10 +1583,11 @@ function drawSnake(c, x, y, e) {
 }
 // Pollo Mitragliere: pollo bianco con cresta, mitraglietta e rinculo esagerato
 function drawChicken(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawChicken, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawChicken, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const r = e.facing >= 0, rec = e.recoilT > 0 ? 2 : 0, firing = e.state === 'fire';
   shadowBlob(c, x, y, 5, 2);
+  if (hdOn(c)) { hdChicken(c, x, y, e, HF(e)); return; }
   const bx = x - (r ? rec : -rec), bob = firing ? (Math.floor(e.anim * 30) % 2) : 0;
   const walk = e.moving && !firing ? Math.round(Math.sin(e.anim * 14)) : 0;
   fillR(c, bx - 2, y - 2, 1, 2 + Math.max(0, walk), F('#ffb347')); fillR(c, bx + 1, y - 2, 1, 2 + Math.max(0, -walk), F('#ffb347'));
@@ -1553,10 +1607,11 @@ function drawChicken(c, x, y, e) {
 // --- Alieni ---
 const ALIEN = { skin: '#5fd35f', dark: '#2e8b2e', suit: '#6a2c8a', suitL: '#9b59b6', eye: '#111111', laser: '#ff4fd8' };
 function drawAlienBody(c, x, y, e, o) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawAlienBody, x, y, e, o); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawAlienBody, x, y, e, o); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const w = o.w || 6, hh = o.headH || 6, bodyH = o.bodyH || 6, walk = e.moving ? Math.sin(e.anim * 13) : 0;
   shadowBlob(c, x, y, Math.round(w * 0.9), 2);
+  if (hdOn(c)) { hdAlien(c, x, y, e, o, HF(e)); return; }
   const la = Math.max(0, Math.round(walk * 2)), lb = Math.max(0, Math.round(-walk * 2));
   fillR(c, x - Math.round(w / 2) + 1, y - 3 + la, 2, 3 - la, F(o.suit ? ALIEN.suit : ALIEN.dark)); fillR(c, x + Math.round(w / 2) - 3, y - 3 + lb, 2, 3 - lb, F(o.suit ? ALIEN.suit : ALIEN.dark));
   fillR(c, x - Math.round(w / 2), y - 3 - bodyH, w, bodyH, F(o.suit ? ALIEN.suit : ALIEN.skin));
@@ -1572,8 +1627,9 @@ function drawAlienBody(c, x, y, e, o) {
 }
 function drawScout(c, x, y, e) { drawAlienBody(c, x, y, e, { w: 6, bodyH: 4, headH: 6, headW: 8, antenna: true }); }
 function drawLaserAlien(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawLaserAlien, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawLaserAlien, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { shadowBlob(c, x, y, 6, 2); hdLaserAlien(c, x, y, e, HF(e)); return; }
   drawAlienBody(c, x, y, e, { w: 7, bodyH: 7, headH: 6, headW: 9, suit: true, antenna: true, antennaCol: '#3fbf3f' });
   const gx = x + (e.facing >= 0 ? 4 : -9), gy = y - 9;
   fillR(c, gx, gy, 5, 2, F('#3a3a48')); fillR(c, gx + (e.facing >= 0 ? 4 : 0), gy - 1, 1, 1, F('#9b9bad'));
@@ -1581,18 +1637,20 @@ function drawLaserAlien(c, x, y, e) {
   else if (e.throwT > 0) fillR(c, gx + (e.facing >= 0 ? 5 : -2), gy - 1, 2, 3, '#ffd0f4');
 }
 function drawHeavyAlien(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawHeavyAlien, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawHeavyAlien, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   if (e.state === 'windup') x += Math.round(rnd(-1, 1));
+  if (hdOn(c)) { shadowBlob(c, x, y, 10, 2); hdHeavyAlien(c, x, y, e, HF(e)); return; }
   drawAlienBody(c, x, y, e, { w: 11, bodyH: 9, headH: 6, headW: 9, suit: true, armor: true, mouth: true });
   if (e.state === 'windup') { fillR(c, x - 9, y - 18, 3, 6, F('#9b9bad')); fillR(c, x + 6, y - 18, 3, 6, F('#9b9bad')); }
   else { fillR(c, x - 9, y - 11, 3, 6, F('#9b9bad')); fillR(c, x + 6, y - 11, 3, 6, F('#9b9bad')); }
 }
 function drawHunter(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawHunter, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawHunter, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const stretch = e.state === 'pounce' ? 3 : 0, crouch = e.state === 'crouch' ? 2 : 0;
   shadowBlob(c, x, y, 6, 2);
+  if (hdOn(c)) { hdHunter(c, x, y, e, HF(e)); return; }
   const walk = e.moving ? Math.sin(e.anim * 11) : 0, la = Math.max(0, Math.round(walk * 2)), lb = Math.max(0, Math.round(-walk * 2));
   fillR(c, x - 3, y - 4 + la, 2, 4 - la, F('#1a4a1a')); fillR(c, x + 1, y - 4 + lb, 2, 4 - lb, F('#1a4a1a'));
   fillR(c, x - 4, y - 12 + crouch, 8, 8 - crouch, F('#2e8b2e')); fillR(c, x - 2, y - 11 + crouch, 4, 5, F('#1a4a1a'));
@@ -1607,8 +1665,9 @@ function drawHunter(c, x, y, e) {
   if (e.hunting && Math.floor(e.anim * 4) % 4 === 0) drawText(c, '!', x, y - 32, '#ff4040', 1, 'center');
 }
 function drawDrone(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawDrone, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawDrone, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { hdDrone(c, x, y, e, HF(e)); return; }
   const by = y - Math.round(e.alt) - 3, spin = Math.floor(e.anim * 24) % 2;
   fillR(c, x - 7 + spin, by - 7, 14 - spin * 2, 1, F('#c0c0d0')); // eliche
   fillR(c, x - 1, by - 6, 2, 2, F('#5a5a6a'));
@@ -1618,9 +1677,10 @@ function drawDrone(c, x, y, e) {
   if (e.throwT > 0) fillR(c, x - 1, by + 3, 2, 2, '#ffd0f4');
 }
 function drawGenerator(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawGenerator, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawGenerator, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   shadowBlob(c, x, y, 8, 2);
+  if (hdOn(c)) { hdGenerator(c, x, y, e, HF(e)); return; }
   fillR(c, x - 7, y - 10, 14, 10, F('#5a5a6a')); fillR(c, x - 7, y - 10, 14, 1, F('#8a8a9a')); fillR(c, x - 6, y - 1, 12, 1, F('#3a3a48'));
   const pulse = Math.floor(e.anim * 6) % 2;
   fillR(c, x - 3, y - 20, 6, 10, F('#9ef29e')); fillR(c, x - 2, y - 19, 4, 8, F(pulse ? '#3fbf3f' : '#5fd35f')); fillR(c, x - 1, y - 17 + pulse * 2, 2, 2, F('#ffffff'));
@@ -1631,12 +1691,13 @@ function drawGenerator(c, x, y, e) {
 }
 // L'Imperatore: disco volante con cupola, dentro un alieno grasso con la corona
 function drawGnamzor(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawGnamzor, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawGnamzor, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const by = y - Math.round(e.alt), wob = e.state === 'windup' ? Math.round(rnd(-1, 1)) : 0;
   c.save(); c.translate(x + wob, by);
   if (e.tractor) { c.globalAlpha = 0.22 + 0.08 * Math.sin(e.anim * 20); c.fillStyle = '#9ef29e'; c.beginPath(); c.moveTo(-8, 4); c.lineTo(8, 4); c.lineTo(20, Math.round(e.alt) + 2); c.lineTo(-20, Math.round(e.alt) + 2); c.closePath(); c.fill(); c.globalAlpha = 1; }
   if (e.state === 'windup' && e.attack === 'beam') { c.globalAlpha = 0.5; blob(c, 0, 6, 5, 3, '#ff4fd8'); c.globalAlpha = 1; }
+  if (hdOn(c)) hdGnamzor(c, e, HF(e)); else {
   fillR(c, -5, 5, 10, 2, F('#5a5a6a'));
   blob(c, 0, 1, 22, 6, F('#8a8a9a')); blob(c, 0, -1, 21, 5, F('#b0b0c0')); blob(c, 0, -3, 17, 3, F('#c8c8d8'));
   c.fillStyle = F('#5a5a6a'); c.fillRect(-21, 2, 42, 1);
@@ -1650,28 +1711,32 @@ function drawGnamzor(c, x, y, e) {
   const open = e.state === 'windup' || e.state === 'tractor' ? 3 : 1 + Math.floor(e.anim * 3) % 2;
   fillR(c, -3 + ex, -12, 6, open, F('#8b1a1a')); fillR(c, -3 + ex, -12, 6, 1, F('#ffffff')); if (open > 2) fillR(c, -2 + ex, -10, 4, 1, F('#ffffff'));
   fillR(c, -3, -19, 6, 3, F('#ffd84a')); fillR(c, -3, -20, 1, 1, F('#ffd84a')); fillR(c, 0, -21, 1, 2, F('#ffd84a')); fillR(c, 2, -20, 1, 1, F('#ffd84a')); fillR(c, 0, -18, 1, 1, F('#ff4fd8'));
+  }
   c.restore();
   if (e.state === 'sleep' && Math.sin(e.anim * 2) > 0) drawText(c, 'Z', x + 18, by - 26 + Math.round(Math.sin(e.anim * 2) * 3), '#dddddd', 1, 'center');
 }
 // --- Il ristorante ---
 function drawKnifeHand(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawKnifeHand, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawKnifeHand, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { hdKnife(c, x, y, e, HF(e)); return; }
   const hx = x + 8 * e.facing, raise = (e.state === 'charge' || e.throwT > 0) ? -5 : 0;
   fillR(c, hx, y - 13 + raise, 1, 3, F('#5a3a1e')); fillR(c, hx - (e.facing > 0 ? 0 : 1), y - 19 + raise, 2, 6, F('#c0c0d0')); fillR(c, hx + (e.facing > 0 ? 1 : -1), y - 19 + raise, 1, 5, F('#ffffff'));
   if (e.state === 'charge') drawText(c, '!', x, y - 30, '#ffe066', 1, 'center');
 }
 function drawMop(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawMop, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawMop, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
+  if (hdOn(c)) { hdMop(c, x, y, e, HF(e)); return; }
   const hx = x + 8 * e.facing, sw = e.moving ? Math.round(Math.sin(e.anim * 12) * 2) : 0;
   fillR(c, hx, y - 20, 1, 18, F('#8b5a2b')); fillR(c, hx - 2 + sw, y - 3, 5, 3, F('#dddddd')); fillR(c, hx - 2 + sw, y - 1, 1, 2, F('#bbbbbb')); fillR(c, hx + 2 + sw, y - 1, 1, 2, F('#bbbbbb'));
 }
 function drawRat(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawRat, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawRat, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const r = e.facing >= 0, stretch = e.state === 'pounce' ? 2 : 0, crouch = e.state === 'crouch' ? 1 : 0;
   shadowBlob(c, x, y, 5, 1);
+  if (hdOn(c)) { hdRat(c, x, y, e, HF(e)); return; }
   fillR(c, x - 4 - stretch, y - 4 + crouch, 8 + stretch * 2, 3 - crouch, F('#8a8a96'));
   const hx = r ? x + 3 : x - 7;
   fillR(c, hx, y - 6 + crouch, 4, 4 - crouch, F('#8a8a96')); fillR(c, hx + (r ? 1 : 2), y - 7 + crouch, 1, 1, F('#f2b8c6')); fillR(c, hx + (r ? 3 : 0), y - 5, 1, 1, F('#f2b8c6'));
@@ -1680,11 +1745,12 @@ function drawRat(c, x, y, e) {
   fillR(c, x - 3, y - 1, 1, 1, F('#f2b8c6')); fillR(c, x + 2, y - 1, 1, 1, F('#f2b8c6'));
 }
 function drawFrozenFish(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawFrozenFish, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawFrozenFish, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const r = e.facing >= 0, slide = e.state === 'charge';
   shadowBlob(c, x, y, 7, 2);
   if (e.state === 'windup') x += Math.round(rnd(-1, 1));
+  if (hdOn(c)) { hdFrozenFish(c, x, y, e, HF(e)); return; }
   blob(c, x, y - 4, 6, 3, F('#6fa8c8')); blob(c, x, y - 5, 5, 2, F('#9ad4ea'));
   const tx = r ? x - 7 : x + 6; fillR(c, tx, y - 7, 2, 6, F('#4e86a8')); fillR(c, r ? x - 8 : x + 8, y - 8, 1, 1, F('#4e86a8')); fillR(c, r ? x - 8 : x + 8, y - 1, 1, 1, F('#4e86a8'));
   fillR(c, r ? x + 3 : x - 4, y - 6, 1, 1, F('#111111')); fillR(c, r ? x + 4 : x - 5, y - 6, 1, 1, F('#ffffff'));
@@ -1693,7 +1759,7 @@ function drawFrozenFish(c, x, y, e) {
 }
 // Lo Chef (in scala 2): giacca bianca, toque, baffi, mannaia e bacchette giganti
 function drawChef(c, x, y, e) {
-  if (FXS.on && c !== FXR) { fxSelf(c, drawChef, x, y, e); return; }
+  if (FXS.on && c !== FXR) { fxChar(c, drawChef, x, y, e); return; }
   const F = col => (e.flash > 0 ? '#ffffff' : col);
   const r = e.facing >= 0, gold = e.phase === 3;
   shadowBlob(c, x, y, 12, 3);
@@ -1701,6 +1767,7 @@ function drawChef(c, x, y, e) {
   c.save(); c.translate(x, y); c.scale(2, 2);
   if (e.state === 'windup') c.translate(Math.round(rnd(-1, 1)), 0);
   const walk = e.moving ? Math.sin(e.anim * 11) : 0, la = Math.max(0, Math.round(walk * 2)), lb = Math.max(0, Math.round(-walk * 2));
+  if (hdOn(c)) hdChef(c, e, HF(e)); else {
   fillR(c, -4, -4 + la, 3, 4 - la, F('#222222')); fillR(c, 1, -4 + lb, 3, 4 - lb, F('#222222'));
   fillR(c, -6, -13, 12, 9, F('#ffffff')); fillR(c, -7, -12, 14, 6, F('#ffffff'));
   fillR(c, -1, -12, 1, 1, F('#222222')); fillR(c, -1, -10, 1, 1, F('#222222')); fillR(c, -1, -8, 1, 1, F('#222222')); fillR(c, 1, -12, 1, 1, F('#222222')); fillR(c, 1, -10, 1, 1, F('#222222')); fillR(c, 1, -8, 1, 1, F('#222222'));
@@ -1720,6 +1787,7 @@ function drawChef(c, x, y, e) {
   const bx = r ? -9 : 7, fwd = e.state === 'charge' ? (r ? 14 : -14) : 0;
   fillR(c, bx + fwd, -22 + (fwd ? 8 : 0), 1, 14, F('#c99a5f')); fillR(c, bx + 2 + fwd, -22 + (fwd ? 8 : 0), 1, 14, F('#c99a5f'));
   if (e.state === 'charge') { c.fillStyle = 'rgba(255,255,255,0.6)'; for (let i = 0; i < 3; i++) c.fillRect(Math.round(-e.dirx * (8 + i * 4) - 3), -16 + i * 4, 6, 1); }
+  }
   c.restore();
   if (e.state === 'sleep') { const chop = Math.floor(e.anim * 4) % 2; fillR(c, x + 16, y - 8 - chop * 6, 3, 8, '#c0c0d0'); if (chop) spawnParticles(x + 18, y - 2, { count: 1, colors: ['#f6f2e6', '#f08a4b'], speed: 20, life: 0.3, size: 1 }); }
 }
@@ -1920,6 +1988,7 @@ function drawSack(c, px, py, tx, ty) {
 // sono) dentro lo SpriteFX, e conservato come immagine: qui i nemici sono centinaia, ridisegnarli
 // a rettangoli a ogni frame costerebbe troppo. L'ombra a terra la disegna il gioco, a parte.
 let rpNoShadow = false;
+let SPROLD = null;
 const RPE = { hidden: false, seed: 0, type: '', state: 'chase', moving: true, anim: 0, flash: 0, facing: 1, confused: 0, boss: false, hp: 1, maxHp: 1,
   throwT: 0, alt: 0, dirx: 1, diry: 0, wig: 0, recoilT: 0, phase: 1, dying: false, tractor: 0 };
 function rpDrawEnemy(c, e) {
@@ -1946,29 +2015,35 @@ function rpDrawEnemy(c, e) {
     case 'hunter': drawHunter(c, 0, 0, e); break;
     case 'gnamzor': drawGnamzor(c, 0, 0, e); break;
     case 'chef': drawChef(c, 0, 0, e); break;
+    case 'maitre': hdMaitre(c, e, HF(e)); break;
+    case 'coltello': hdBlade(c, e, HF(e)); break;
+    case 'piatto': hdPlate(c, e, HF(e)); break;
     default: mbDraw(c, e);
   }
 }
 function rpRecord(e) {
-  rpNoShadow = true; FXS.begin(); mbCol = null; rpDrawEnemy(FXR, e); rpNoShadow = false; FXS.rawN = 0;
+  rpNoShadow = true; FXS.begin(true); mbCol = null; e.wig = e.anim * 8; rpDrawEnemy(FXR, e); rpNoShadow = false; FXS.rawN = 0;
   if (mbCol) for (let i = 0; i < FXS.n; i++) { const nc = mbCol[TONE.base[FXS.rc[i]]]; if (nc) FXS.rc[i] = toneId(nc); }
 }
 // Set di sprite (stessa forma di spriteSet) per una creatura di Rice Power: fino a 4 pose del passo,
 // i due versi disegnati ciascuno con la luce dal lato giusto. seed sceglie la variante (i cittadini).
+// frequenza del passo di ciascuno, per prendere 4 pose ben distanziate
+const RPFREQ = { gatto: 14, piccione: 18, lupo: 20, orso: 9, orso_boss: 9, calamaro: 5, tako: 5, serpente: 8, pollo: 14, scout: 13, laser: 13, pesante: 13,
+  drone: 18, hunter: 11, gnamzor: 6, chef: 11, maitre: 9, coltello: 10, piatto: 10 };
 function rpSet(type, seed, boss) {
-  const e = RPE; e.type = type; e.seed = seed || 0; e.boss = !!boss; e.facing = 1; e.dirx = 1;
-  const anims = [], seen = new Set();
-  for (let i = 0; i < 24 && anims.length < 4; i++) { e.anim = i / 24; rpRecord(e); if (FXS.n && !seen.has(FXS.hash)) { seen.add(FXS.hash); anims.push(e.anim); } }
+  const e = RPE, K = SPRK; e.type = type; e.seed = seed || 0; e.boss = !!boss; e.facing = 1; e.dirx = 1;
+  const P = TAU / (RPFREQ[type] || 12), anims = [], seen = new Set();
+  for (let i = 0; i < 4; i++) { e.anim = (i + 0.2) / 4 * P; rpRecord(e); if (FXS.n && !seen.has(FXS.hash)) { seen.add(FXS.hash); anims.push(e.anim); } }
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (let d = 0; d < 2; d++) for (const a of anims) {
     e.facing = d ? -1 : 1; e.dirx = e.facing; e.anim = a; rpRecord(e);
     if (FXS.minX < x0) x0 = FXS.minX; if (FXS.minY < y0) y0 = FXS.minY; if (FXS.maxX > x1) x1 = FXS.maxX; if (FXS.maxY > y1) y1 = FXS.maxY;
   }
-  const W = x1 - x0 + 2, H = y1 - y0 + 2, hh = H >> 1;
-  const set = { w: W, h: H, hw: 1 - x0, hh, foot: 1 - y0 - hh - 1, fr: [[], []], wh: [[], []] };
+  const W = x1 - x0 + 2, H = y1 - y0 + 2, hh = Math.floor(H / K / 2);
+  const set = { w: W / K, h: H / K, hw: (1 - x0) / K, hh, foot: Math.round((1 - y0) / K) - hh - 1, fr: [[], []], wh: [[], []] };
   for (let d = 0; d < 2; d++) for (const a of anims) {
     e.facing = d ? -1 : 1; e.dirx = e.facing; e.anim = a;
-    const cv = mk(W, H, c => { rpRecord(e); FXS.end(c, 1 - x0, 1 - y0, null); });
+    const cv = mk(W, H, c => { rpRecord(e); FXS.stamp(c, 1 - x0, 1 - y0); });
     set.fr[d].push(cv); set.wh[d].push(silhouette(cv, '#ffffff'));
   }
   return set;
@@ -1983,17 +2058,17 @@ const GOLD2 = '#ffc832';     // l'oro delle corone (diverso da GOLD: i cambi di 
 function mbCrown(c, x, y) { fillR(c, x, y, 3, 1, GOLD2); fillR(c, x, y - 1, 1, 1, GOLD2); fillR(c, x + 2, y - 1, 1, 1, GOLD2); }
 function mbDraw(c, e) {
   const f = e.facing >= 0 ? 1 : -1, right = f > 0;
-  const S = s => { c.save(); c.scale(s, s); };
+  const Z = s => { c.save(); c.scale(s, s); };
   const P = (x, y, w, h, col) => fillR(c, right ? x : -x - w, y, w, h, col);   // rettangolo disegnato per chi guarda a destra, specchiato per l'altro verso
   mbCol = null;
   switch (e.type) {
     // --- Città ---
     case 'capo':            // Capocameriere: gilet, vassoio, spalline dorate e baffi
-      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#222222', shirt: '#f4f4f4', pants: '#1a1a1a', vest: true }); drawTray(c, 0, 0, e);
+      Z(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#222222', shirt: '#f4f4f4', pants: '#1a1a1a', vest: true }); drawTray(c, 0, 0, e);
       fillR(c, -7, -11, 2, 1, GOLD); fillR(c, 5, -11, 2, 1, GOLD); fillR(c, -1, -10, 2, 1, GOLD); fillR(c, -2 + f, -14, 4, 1, '#222222');
       c.restore(); break;
     case 'repiccione': {    // Re dei Piccioni: grasso, collo cangiante, occhio rosso e corona
-      S(2);
+      Z(2); if (hdOn(c)) { hdPigeonKing(c, e, HF(e)); c.restore(); break; }
       const flap = Math.sin(e.anim * 18) > 0;
       P(-11, -9, 4, 3, '#5a5a66'); P(-13, -8, 3, 2, '#4a4a56');
       P(-8, -11, 13, 7, '#8a8a96'); P(-7, -12, 11, 1, '#8a8a96'); P(-6, -4, 9, 1, '#7a7a86'); P(-3, -8, 7, 4, '#a8a8b4');
@@ -2007,73 +2082,73 @@ function mbDraw(c, e) {
       c.restore(); break;
     }
     case 'gattara':         // Gattara: scialle, crocchia grigia e un gatto in braccio
-      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#c8c8d4', shirt: '#b84a8a', pants: '#4a3a5a', apron: true });
+      Z(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#c8c8d4', shirt: '#b84a8a', pants: '#4a3a5a', apron: true });
       fillR(c, -1, -19, 3, 2, '#c8c8d4'); fillR(c, -5, -11, 10, 2, '#7a2a5a');
       c.restore();
       c.save(); c.translate(7 * f, -11); drawCat(c, 0, 0, e); c.restore(); break;
     case 'buttafuori':      // Buttafuori: grosso, calvo, tutto in nero, occhiali scuri
-      S(2); drawHuman(c, 0, 0, e, { skin: '#c68642', hair: '#c68642', shirt: '#15151f', pants: '#15151f', chubby: true });
+      Z(2); drawHuman(c, 0, 0, e, { skin: '#c68642', hair: '#c68642', shirt: '#15151f', pants: '#15151f', chubby: true });
       fillR(c, -3 + f, -15, 5, 1, '#111111'); fillR(c, -8, -10, 2, 2, '#15151f'); fillR(c, 6, -10, 2, 2, '#15151f'); fillR(c, -1, -11, 2, 1, '#f4f4f4');
       c.restore(); break;
     case 'critico':         // Critico gastronomico: cilindro, bavaglino, monocolo e forchetta
-      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#6b4a2a', shirt: '#5a3a8a', pants: '#2a2a3a', bib: true, chubby: true });
+      Z(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#6b4a2a', shirt: '#5a3a8a', pants: '#2a2a3a', bib: true, chubby: true });
       fillR(c, -5, -18, 10, 1, '#1a1a28'); fillR(c, -3, -22, 6, 4, '#1a1a28'); fillR(c, -3, -19, 6, 1, '#d62828');
       fillR(c, 2 + f, -15, 1, 1, GOLD); fillR(c, 8 * f, -17, 1, 9, '#c8c8d4'); fillR(c, 8 * f - 1, -19, 3, 2, '#c8c8d4'); fillR(c, 8 * f, -19, 1, 1, '#8a8a96');
       c.restore(); break;
     // --- Risaia ---
     case 'lupoalfa':        // Lupo Alfa: il più nero del branco, occhi rossi
-      mbCol = { '#6e6e7a': '#34343e', '#50505c': '#1e1e26', '#9a9aa6': '#5a5a66', '#ffd84a': '#ff4040' };
-      S(2); drawWolf(c, 0, 0, e); c.restore(); break;
+      mbCol = { '#7c7a94': '#3a3848', '#4e4c6a': '#1e1c2a', '#c4c0d4': '#66637a', '#ffd84a': '#ff4040' };
+      Z(2); drawWolf(c, 0, 0, e); c.restore(); break;
     case 'cervoreale':      // Cervo Reale: palchi d'oro
-      mbCol = { '#d9b382': '#ffd84a', '#8b5a2b': '#9a5226', '#b07a45': '#c8843e' };
-      S(2); drawDeer(c, 0, 0, e); c.restore(); break;
+      mbCol = { '#e8c890': '#ffd84a', '#b08c5c': '#d9a21e', '#a4683a': '#b4562a', '#6a4228': '#7a3018' };
+      Z(2); drawDeer(c, 0, 0, e); c.restore(); break;
     case 'spaventa':        // Spaventapasseri posseduto: quello dei campi, ma con gli occhi accesi
       mbCol = { '#111111': '#ff4040' };
-      S(2); drawScarecrow(c, -8, -16); c.restore(); break;
+      Z(2); if (hdOn(c)) { hdScarecrowBoss(c, e, HF(e)); c.restore(); break; } drawScarecrow(c, -8, -16); c.restore(); break;
     case 'contadino':       // Contadino furioso: cappello di paglia e rastrello
-      S(2); drawHuman(c, 0, 0, e, { skin: '#d9a066', hair: '#555555', shirt: '#4a6fa5', pants: '#5a3a1e', hat: true });
+      Z(2); drawHuman(c, 0, 0, e, { skin: '#d9a066', hair: '#555555', shirt: '#4a6fa5', pants: '#5a3a1e', hat: true });
       fillR(c, 8 * f, -20, 1, 18, '#8b5a2b'); fillR(c, 8 * f - 2, -21, 5, 1, '#9a9aa6');
       fillR(c, 8 * f - 2, -20, 1, 2, '#9a9aa6'); fillR(c, 8 * f, -20, 1, 2, '#9a9aa6'); fillR(c, 8 * f + 2, -20, 1, 2, '#9a9aa6');
       c.restore(); break;
     case 'lupabianca':      // Lupa Bianca: pelo candido, occhi di ghiaccio
-      mbCol = { '#6e6e7a': '#e8e8f0', '#50505c': '#b0b0c0', '#9a9aa6': '#ffffff', '#ffd84a': '#5ad0ff' };
-      S(2); drawWolf(c, 0, 0, e); c.restore(); break;
+      mbCol = { '#7c7a94': '#e8e8f4', '#4e4c6a': '#b4b4d0', '#c4c0d4': '#ffffff', '#ffd84a': '#5ad0ff' };
+      Z(2); drawWolf(c, 0, 0, e); c.restore(); break;
     // --- Vulcano ---
     case 'gallo':           // Gallo Mitragliere: piume nere, cresta rossa
-      mbCol = { '#ffffff': '#34445a', '#e8e8f0': '#1e2a3a', '#d0d0dc': '#141c28', '#111111': '#ffd84a' };
-      S(2); drawChicken(c, 0, 0, e); c.restore(); break;
+      mbCol = { '#f8f4ee': '#3c5070', '#dcd8ec': '#24324c', '#e8e4f4': '#1a2438' };
+      Z(2); drawChicken(c, 0, 0, e); c.restore(); break;
     case 'cobra':           // Cobra Reale: dorato, con la corona
-      mbCol = { '#5aa02c': '#d0a020', '#3f8f33': '#9a7010', '#7fc44a': '#f0d060', '#9b59b6': '#e8303f', '#ffd84a': '#ffffff' };
-      S(2); drawSnake(c, 0, 0, e); mbCrown(c, (right ? 2 : -2) - 1, -8); c.restore(); break;
+      mbCol = { '#5cb034': '#d0a020', '#68bc3c': '#e4b42c', '#b070cc': '#e8303f', '#d8e870': '#fff0a0' };
+      Z(2); drawSnake(c, 0, 0, e); mbCrown(c, (right ? 2 : -2) - 1, -8); c.restore(); break;
     case 'gallina':         // Gallina Bombarola: piume brune, lanciauova
-      mbCol = { '#ffffff': '#c8844a', '#e8e8f0': '#a0622e', '#d0d0dc': '#7a4a22', '#2a2a30': '#5a3a1e', '#4a4a58': '#8b5a2b' };
-      S(2); drawChicken(c, 0, 0, e); c.restore(); break;
+      mbCol = { '#f8f4ee': '#c8844a', '#dcd8ec': '#9a5a2e', '#e8e4f4': '#7a4422', '#5a5c78': '#6a4222', '#8894b4': '#a96338' };
+      Z(2); drawChicken(c, 0, 0, e); c.restore(); break;
     case 'golem':           // Golem di Lava: un masso lavico con gli occhi
-      S(2); drawBoulder(c, -8, -16, 1, 1, true);
+      Z(2); if (hdOn(c)) { hdGolem(c, e, HF(e)); c.restore(); break; } drawBoulder(c, -8, -16, 1, 1, true);
       fillR(c, -4, -8, 2, 2, GOLD); fillR(c, 2, -8, 2, 2, GOLD); fillR(c, -4, -9, 2, 1, '#1e181e'); fillR(c, 2, -9, 2, 1, '#1e181e'); fillR(c, -2, -4, 4, 1, '#ff7a1a');
       c.restore(); break;
     case 'sciamano':        // Calamaro Sciamano: viola
-      mbCol = { '#d9442b': '#8a5ab8', '#f06a2b': '#b07ae0', '#9a2a1a': '#5a3a8a', '#c0392b': '#6a4a9a', '#ffb0a0': '#e0c8ff' };
-      S(2); drawSquid(c, 0, 0, e, false); c.restore(); break;
+      mbCol = { '#f4702e': '#8a5ab8', '#cc4428': '#5a3a8a', '#ffba50': '#c8a0f0' };
+      Z(2); drawSquid(c, 0, 0, e, false); c.restore(); break;
     // --- Città invasa ---
     case 'ufo':             // Disco Volante: cupola arancione, per non confonderlo con l'Imperatore
       mbCol = { '#6fd0e8': '#ff9a3a', '#c0f0ff': '#ffd8a0', '#ff4fd8': '#ff4040' };
       drawUFO(c, -24, -31); break;
     case 'dronemadre':      // Drone Madre
-      S(2); drawDrone(c, 0, 0, e); fillR(c, -5, -5, 2, 1, '#ff4040'); fillR(c, 3, -5, 2, 1, '#ff4040'); c.restore(); break;
+      Z(2); drawDrone(c, 0, 0, e); fillR(c, -5, -5, 2, 1, '#ff4040'); fillR(c, 3, -5, 2, 1, '#ff4040'); c.restore(); break;
     case 'generale':        // Generale Pesante: tuta rossa, medaglia
-      mbCol = { '#6a2c8a': '#a81420', '#9b59b6': '#e8303f' };
-      S(2); drawHeavyAlien(c, 0, 0, e); fillR(c, -1, -8, 2, 2, GOLD); c.restore(); break;
+      mbCol = { '#7a36a0': '#a81420', '#b070d0': '#e8303f' };
+      Z(2); drawHeavyAlien(c, 0, 0, e); fillR(c, -1, -8, 2, 2, GOLD); c.restore(); break;
     case 'ambasciatore':    // Ambasciatore Laser: tuta bianca da cerimonia
-      mbCol = { '#6a2c8a': '#c8c8dc', '#9b59b6': '#ffffff' };
-      S(2); drawLaserAlien(c, 0, 0, e); fillR(c, -3, -8, 6, 1, '#e8303f'); c.restore(); break;
+      mbCol = { '#7a36a0': '#c8c8dc', '#b070d0': '#ffffff' };
+      Z(2); drawLaserAlien(c, 0, 0, e); fillR(c, -3, -8, 6, 1, '#e8303f'); c.restore(); break;
     // --- Karaguashi ---
     case 'souschef':        // Sous Chef: toque, grembiule, fazzoletto rosso, baffi e coltello
-      S(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#8a3a1a', shirt: '#ffffff', pants: '#2a2a3a', toque: true, apron: true }); drawKnifeHand(c, 0, 0, e);
+      Z(2); drawHuman(c, 0, 0, e, { skin: HSK, hair: '#8a3a1a', shirt: '#ffffff', pants: '#2a2a3a', toque: true, apron: true }); drawKnifeHand(c, 0, 0, e);
       fillR(c, -3, -11, 6, 1, '#d62828'); fillR(c, -2 + f, -14, 4, 1, '#8a3a1a');
       c.restore(); break;
     case 'reratto': {       // Re dei Ratti: orecchie grandi, coda lunga, un dente solo e la corona
-      S(2);
+      Z(2); if (hdOn(c)) { hdRatKing(c, e, HF(e)); c.restore(); break; }
       const w = Math.round(Math.sin(e.anim * 12)), a = Math.max(0, w), b = Math.max(0, -w);
       P(-17, -6, 7, 1, '#f2b8c6'); P(-18, -7 + w, 2, 1, '#f2b8c6'); P(-11, -6, 2, 2, '#e89ab0');
       P(-10, -11, 14, 8, '#8a8a96'); P(-9, -12, 12, 1, '#8a8a96'); P(-10, -11, 14, 2, '#74748a'); P(-8, -5, 10, 2, '#b0b0bc');
@@ -2085,12 +2160,12 @@ function mbDraw(c, e) {
       c.restore(); break;
     }
     case 'tonno':           // Tonno Surgelato
-      S(3); drawFrozenFish(c, 0, 0, e); c.restore(); break;
+      Z(3); drawFrozenFish(c, 0, 0, e); c.restore(); break;
     case 'lavapiatti':      // Lavapiatti: bandana, grembiule e mocio
-      S(2); drawHuman(c, 0, 0, e, { skin: '#d9a066', hair: '#222222', shirt: '#6fa8c8', pants: '#3a3a48', apron: true, bandana: true }); drawMop(c, 0, 0, e);
+      Z(2); drawHuman(c, 0, 0, e, { skin: '#d9a066', hair: '#222222', shirt: '#6fa8c8', pants: '#3a3a48', apron: true, bandana: true }); drawMop(c, 0, 0, e);
       c.restore(); break;
     case 'mannaia':         // Grande Mannaia: una mannaia che saltella sul manico, con la faccia sulla lama
-      S(2);
+      Z(2); if (hdOn(c)) { hdCleaver(c, e, HF(e)); c.restore(); break; }
       fillR(c, -2, -8, 3, 8, '#8a6a4a'); fillR(c, -2, -8, 1, 8, '#a87642'); fillR(c, -1, -6, 1, 1, '#c8c8d4'); fillR(c, -1, -3, 1, 1, '#c8c8d4');
       fillR(c, -6, -22, 11, 14, '#c8c8d4'); fillR(c, -6, -22, 2, 14, '#ffffff'); fillR(c, 4, -22, 1, 14, '#8a8a96'); fillR(c, -6, -9, 11, 1, '#8a8a96');
       fillR(c, 2, -21, 2, 2, '#3a3a48');
@@ -2106,7 +2181,7 @@ function buildMiniSprites() {
   mbCol = null;
   const it = rows => { const m = pxmap(rows); return itemSprite(m.width, m.height, c => c.drawImage(m, 0, 0)); };
   // i loro proiettili
-  SPR.sil.capo = silhouette(SPR.capo.fr[0][0], '#0a0a16');
+  SPR.sil.capo = smallSil(SPR.capo);
   PSP.feath = [it(['....ss.', '...sWs.', '..sWWs.', '.sWWs..', '.sWs...', 'ss.....', 's......']),
                it(['.ss....', '.sWs...', '.sWWs..', '..sWWs.', '...sWs.', '.....ss', '......s'])];
   PSP.can = [it(['.sssss.', 'sWWWWWs', 'srrrrrS', 'srwwrrS', 'srrrrrS', 'sSSSSSS', '.SSSSS.'])];
@@ -2116,6 +2191,8 @@ function buildMiniSprites() {
   PSP.bubble = [it(['..iiiii..', '.iAAAAAi.', 'iAWW...Ai', 'iAW....Ai', 'iA.....Ai', 'iA.....Ai', 'iA....aAi', '.iAAAAAi.', '..iiiii..'])];
 }
 // Sostituisce gli sprite delle creature che Survivors ha in comune con Rice Power
+// sagoma nera a grandezza di gioco, per le schermate
+const smallSil = sp => silhouette(mk(Math.round(sp.w), Math.round(sp.h), c => c.drawImage(sp.fr[0][0], 0, 0, Math.round(sp.w), Math.round(sp.h))), '#0a0a16');
 function buildRpSprites() {
   SPR.cittadino = [0.1, 0.3, 0.5, 0.7, 0.9].map(sd => rpSet('cittadino', sd));
   const M = { cameriere: 'cameriere', cliente: 'cliente', gatto: 'gatto', piccione: 'piccione', cervo: 'cervo', lupo: 'lupo', orso: 'orso',
@@ -2124,7 +2201,9 @@ function buildRpSprites() {
   for (const k in M) SPR[k] = rpSet(M[k], 0.5);
   SPR.grandorso = rpSet('orso_boss', 0.5, true); SPR.tako = rpSet('tako', 0.5, true);
   SPR.gnamzor = rpSet('gnamzor', 0.5, true); SPR.chef = rpSet('chef', 0.5, true);
-  for (const k in SPR.sil) { const sp = Array.isArray(SPR[k]) ? SPR[k][0] : SPR[k]; SPR.sil[k] = silhouette(sp.fr[0][0], '#0a0a16'); }
+  if (!SPROLD) SPROLD = { maitre: SPR.maitre, coltello: SPR.coltello, piatto: SPR.piatto };
+  for (const k in SPROLD) SPR[k] = SPRK > 1 ? rpSet(k, 0.5, k === 'maitre') : SPROLD[k];
+  for (const k in SPR.sil) { const sp = Array.isArray(SPR[k]) ? SPR[k][0] : SPR[k]; SPR.sil[k] = smallSil(sp); }
 }
 // Oggetto di Rice Power (albero, auto, lampione...) come immagine. vars = lista di argomenti
 // [tx, ty, extra]: una variante per ciascuno, tutte con lo stesso ingombro e la stessa origine.
@@ -2247,6 +2326,753 @@ function buildRpBuildings() {
   const five = (w, inv) => inv ? rpBuilding(w, 2, 0, true) : [0, 1, 2, 3, 4].map(p => rpBuilding(w, 2, p, false));
   OBSPR.rpB5 = five(5, false); OBSPR.rpB3 = five(3, false); OBSPR.rpB5i = five(5, true); OBSPR.rpB3i = five(3, true);
 }
+// ---------------------------------------------------------------------------
+// 5c. SPRITE 3.0 DI RICE POWER - i personaggi ridisegnati per il gioco originale, così come sono.
+// ---------------------------------------------------------------------------
+// --- Risoluzione degli sprite (SPRITE 3.0 di Rice Power) -------------------------------------------
+// SPRK = pixel di sprite per ogni pixel di gioco: 3 quando lo schermo è a 3x o 6x, 2 negli altri casi,
+// 1 solo sui dispositivi che non reggono (là tornano gli sprite a pixel pieni). SPRZONE = luce della zona.
+let SPRK = 2, SPRZONE = 'city';
+const ZONES = ['city', 'risaia', 'vulcano', 'invasa', 'karaguashi'];
+const spriteK = () => SS < 2 ? 1 : SS % 3 === 0 ? 3 : 2;
+const hdOn = c => c === FXR && FXS.cur > 1;
+const HD_RAMPS = new Map();
+function hdRamp(col) {
+  let r = HD_RAMPS.get(col); if (r) return r;
+  if (col === '#fefefe') r = ['#ffffff', '#ffffff', '#ffffff', '#ffffff', '#ffffff']; // lampo da colpo subìto
+  else r = [mixHex(col, '#4a2a6a', 0.4), mixHex(col, '#4a2a6a', 0.2), col, mixHex(col, '#fff0d8', 0.22), mixHex(col, '#fffaf0', 0.45)];
+  HD_RAMPS.set(col, r); return r;
+}
+// Solido arrotondato: centro (x,y), semiassi (rx,ry), n = squadratura (2 = ellisse, 4 = quasi rettangolo).
+// o.bend(u): curva la forma; o.stripe: venature diagonali; o.lift: più chiaro/scuro; o.edge: stacco dalle parti sotto.
+function S(c, x, y, rx, ry, col, n = 2.4, o) {
+  if (mbCol !== null) col = mbCol[col] || col;
+  const ax = Math.abs(c.a) || 1, ay = Math.abs(c.d) || 1;
+  if (o && o.edge) S(c, x, y, rx + 1 / ax, ry + 1 / ay, hdRamp(col)[0], n, o.bend ? { bend: o.bend, flat: true } : { flat: true });
+  const ramp = hdRamp(col), bend = o && o.bend, st = o && o.stripe, lift = (o && o.lift) || 0, flat = (o && o.flat) || col === '#fefefe';
+  const stCol = st && (col === '#fefefe' ? '#ffffff' : st.col);
+  const extra = bend ? Math.abs(bend(1)) + Math.abs(bend(-1)) : 0;
+  const j0 = Math.floor((y - ry - extra) * ay), j1 = Math.ceil((y + ry + extra) * ay);
+  const i0 = Math.floor((x - rx) * ax), i1 = Math.ceil((x + rx) * ax);
+  for (let j = j0; j < j1; j++) {
+    let run = i0, last = null;
+    for (let i = i0; i <= i1; i++) {
+      let cc = null;
+      if (i < i1) {
+        const u = ((i + 0.5) / ax - x) / rx, v = ((j + 0.5) / ay - y - (bend ? bend(u) : 0)) / ry;
+        const au = Math.abs(u), av = Math.abs(v);
+        if (au <= 1 && av <= 1 && Math.pow(au, n) + Math.pow(av, n) <= 1) {
+          if (flat) cc = col === '#fefefe' ? '#ffffff' : col;
+          else {
+            const l = 2.55 + lift - Math.sign(u) * Math.pow(au, n - 1) * 0.9 - Math.sign(v) * Math.pow(av, n - 1) * 1.5;
+            const lv = l < 0.5 ? 0 : l < 1.5 ? 1 : l < 2.5 ? 2 : l < 3.45 ? 3 : 4;
+            cc = ramp[lv];
+            if (st && lv > 0) { const k = ((i + 0.5) / ax - x) + ((j + 0.5) / ay - y) * st.slope + st.off + 400; if (k % st.step < st.w) cc = stCol; }
+          }
+        }
+      }
+      if (cc !== last) { if (last) { c.fillStyle = last; c.fillRect(run / ax, j / ay, (i - run) / ax, 1 / ay); } run = i; last = cc; }
+    }
+  }
+}
+// Occhio lucido: scuro, con un riflesso in alto (e uno piccolo in basso)
+function hdEye(c, x, y, w, h, look, col = '#2a1838', glint = true) {
+  R(c, x + 0.5, y, w - 1, h, col); R(c, x, y + 0.5, w, h - 1, col);
+  if (!glint) return;
+  const g = w < 1.8 ? 0.5 : 1; // negli occhi piccoli il riflesso è mezzo pixel, se no diventano bianchi
+  R(c, x + (look > 0 ? w - g : 0), y + 0.5, g, g, '#ffffff');
+  if (h >= 2.5) R(c, x + (look > 0 ? 0.5 : w - 1), y + h - 0.5, 0.5, 0.5, '#8a6ab0');
+}
+// Occhi a X (sconfitto o stordito)
+function hdCross(c, x, y, col = '#2a1838') { for (let i = 0; i < 4; i++) { R(c, x + i * 0.5, y + i * 0.5, 0.5, 0.5, col); R(c, x + 1.5 - i * 0.5, y + i * 0.5, 0.5, 0.5, col); } }
+// Chicchi di riso in rilievo
+function hdGrains(c, list, grain) { for (const g of list) { R(c, g[0], g[1], g[2] ? 0.5 : 1, g[2] ? 1 : 0.5, grain); R(c, g[0], g[1] - 0.5, g[2] ? 0.5 : 1, 0.5, '#fffdf6'); } }
+// Righe di velocità durante una carica
+function hdDash(c, x, y, dir, step = 3, col = 'rgba(255,255,255,0.6)') { c.fillStyle = col; for (let i = 0; i < 3; i++) c.fillRect(Math.round(x - dir * (9 + i * 5) - 3), Math.round(y + i * step), 6, 1); }
+
+// ---------- Giri e gli amici ----------
+function hdGiri(c, o, f, ex, ey) {
+  const gold = o.supreme;
+  const rice = gold ? '#ffe68a' : '#f5ecde', salmon = gold ? '#ff9a3c' : '#f8854a';
+  const so = (!o.moving && !o.dash && Math.sin(o.anim * 2.5) > 0.6) ? 0.5 : 0;
+  const back = f.y < -0.75 && !o.dead && !o.hurt;
+  const gun = () => {
+    if (!o.hasGun || o.dead) return;
+    const side = Math.abs(f.x) >= Math.abs(f.y), flash = o.recoil > 0.05;
+    if (side) {
+      const d = f.x >= 0 ? 1 : -1, gx = d * 5.5, gy = -4.5 + f.y * 2;
+      S(c, gx, gy - 2.2, 1.4, 1.4, '#6e3428', 2.6); R(c, gx - 0.5, gy - 3, 0.5, 1, '#ffb868');
+      S(c, gx - d * 1.5, gy + 1.8, 1, 1.6, '#a96338', 3, { edge: true });
+      S(c, gx + d * 1.5, gy, 4, 1.3, '#8894b4', 5, { edge: true }); S(c, gx + d * 5.5, gy, 0.8, 1.6, '#8894b4', 4);
+      S(c, gx - d * 1.5, gy + 0.5, 1.6, 1.5, rice, 2.2, { edge: true }); // la manina
+      if (flash) { S(c, gx + d * 7.5, gy, 2, 1.8, '#fff2b0', 2, { flat: true }); R(c, gx + d * 7.5 - 0.5, gy - 0.5, 1, 1, '#ffffff'); }
+    } else {
+      const d = f.y >= 0 ? 1 : -1, gx = d > 0 ? 7 : 5.5, gy = -4 + f.y * 2;
+      S(c, gx - 2, gy - 0.5, 1.4, 1.4, '#6e3428', 2.6, { edge: true });
+      S(c, gx, gy + d * 1.5, 1.3, 4, '#8894b4', 5, { edge: true }); S(c, gx, gy + d * 5.5, 1.6, 0.8, '#8894b4', 4);
+      S(c, gx + 1, gy, 1.5, 1.5, rice, 2.2, { edge: true });
+      if (flash) S(c, gx, gy + d * 7.5, 1.8, 2, '#fff2b0', 2, { flat: true });
+    }
+  };
+  if (back) gun();
+  S(c, 0, -5, 6.25, 5, rice, 3.6);
+  const grain = gold ? '#e0b020' : '#d2c4d0';
+  if (back) hdGrains(c, [[-4, -6.5], [2, -5.5], [-1, -3], [3.5, -2.5], [-5, -4, 1]], grain);
+  else hdGrains(c, [[-5, -3], [3.5, -2], [-2, -1], [4.5, -5.5, 1]], grain);
+  // salmone
+  const sbend = u => u * u * 0.9;
+  S(c, so, -11.25, 7.75, 2.8, salmon, 4.2, { bend: sbend, stripe: { col: gold ? '#fff0b0' : '#ffd0aa', step: 4, w: 0.9, slope: 0.9, off: 0.5 } });
+  if (gold && !o.dead) { const sp = Math.floor(o.anim * 8) % 3; R(c, -8 + sp * 7, -15.5 - (sp % 2), 1, 1, '#fff8d0'); R(c, 6 - sp * 4, -14 + (sp % 2), 1, 1, '#ffd84a'); R(c, -7.5 + sp * 7, -16 - (sp % 2), 0.5, 2, '#fff8d0'); }
+  // faccia
+  if (!back) {
+    const blink = !o.dead && !o.sleepy && ((o.anim % 3.7) < 0.1);
+    const lx = ex, ly = ey * 0.5;
+    if (o.dead) { hdCross(c, -3.5, -7); hdCross(c, 1.5, -7); }
+    else if (blink || o.sleepy) { R(c, -3.5 + lx, -5.5 + ly, 2, 0.5, '#2a1838'); R(c, 1.5 + lx, -5.5 + ly, 2, 0.5, '#2a1838'); }
+    else if (o.hurt) { for (const [sx, d] of [[-3.5, 1], [1.5, -1]]) { const bx = sx + lx + (d > 0 ? 0 : 1); R(c, bx, -7 + ly, 0.5, 0.5, '#2a1838'); R(c, bx + d * 0.5, -6.5 + ly, 0.5, 0.5, '#2a1838'); R(c, bx + d, -6 + ly, 1, 0.5, '#2a1838'); R(c, bx + d * 0.5, -5.5 + ly, 0.5, 0.5, '#2a1838'); R(c, bx, -5 + ly, 0.5, 0.5, '#2a1838'); } }
+    else { hdEye(c, -3.5 + lx, -7 + ly, 2, 3, ex); hdEye(c, 1.5 + lx, -7 + ly, 2, 3, ex); }
+    if (o.angry && !o.dead) { for (let i = 0; i < 3; i++) { R(c, -4 + lx + i, -8.5 + ly + i * 0.4, 1, 0.5, '#6d2038'); R(c, 3 + lx - i, -8.5 + ly + i * 0.4, 1, 0.5, '#6d2038'); } }
+    if (o.hurt || o.dead) S(c, lx * 0.8, -3, 1.2, 1.3, '#c0392b', 2);
+    else if (o.recoil > 0) S(c, lx * 0.8, -3, 0.9, 0.9, '#c0392b', 2);
+    else { R(c, -0.5 + lx, -3.5, 1.5, 0.5, '#7a4058'); }
+    if (!o.dead && !o.hurt) { R(c, -5.5 + lx, -4, 1.5, 1, '#f6b3a6'); R(c, 3.5 + lx, -4, 1.5, 1, '#f6b3a6'); }
+  }
+  if (o.sweat) { S(c, 8, -9, 0.9, 1.3, '#8fd3ff', 2); R(c, 8, -10.5, 0.5, 1, '#8fd3ff'); }
+  if (!back) gun();
+}
+function hdOnigiri(c, o, br) {
+  const top = -17 + br;
+  // riso a triangolo smussato
+  for (let k = 0; k < 7; k++) S(c, 0, top + 2.5 + k * 1.6, 2 + k * 0.95, 2.4, '#f2eee4', 2.4, { lift: -k * 0.05 });
+  S(c, 0, -4, 8, 4 - br * 0.5, '#f2eee4', 3.4);
+  hdGrains(c, [[-3, top + 4], [2.5, top + 6], [-6, -5], [5, -7]], '#d6ccd2');
+  S(c, 0, -2.6, 6.8, 2.8, '#2c5a38', 5, { edge: true }); R(c, -5.5, -4.5, 11, 0.5, '#4a8a5a');
+  // sopracciglia, occhi, baffi e barba
+  S(c, -3.5, -9.5 + br, 2.2, 0.8, '#b8b4c0', 2); S(c, 3.5, -9.5 + br, 2.2, 0.8, '#b8b4c0', 2);
+  if (o.talking && Math.sin(o.anim * 8) > 0) { hdEye(c, -4, -9 + br, 2, 2, 0); hdEye(c, 2, -9 + br, 2, 2, 0); }
+  else { R(c, -4, -8 + br, 2, 0.5, '#2a1838'); R(c, 2, -8 + br, 2, 0.5, '#2a1838'); }
+  S(c, -2.4, -6 + br, 2.8, 1, '#dcd8e2', 2, { edge: true }); S(c, 2.4, -6 + br, 2.8, 1, '#dcd8e2', 2, { edge: true });
+  S(c, 0, -4.4 + br, 2.2, 1.8, '#e6e2ea', 2);
+  // bastone
+  S(c, 9.3, -5, 0.8, 5.5, '#a96338', 4, { edge: true }); S(c, 9.3, -10.3, 1.7, 1.5, '#c99a5f', 2.4, { edge: true });
+}
+function hdFace(c, y, gap = 2.5) { hdEye(c, -gap - 0.7, y, 1.5, 2, 0); hdEye(c, gap - 0.8, y, 1.5, 2, 0); R(c, -0.5, y + 2, 1, 0.5, '#7a4058'); R(c, -gap - 2, y + 2, 1, 0.5, '#f6a3a6'); R(c, gap + 1, y + 2, 1, 0.5, '#f6a3a6'); }
+function hdSushi(c, kind, x, y) {
+  c.save(); c.translate(x, y);
+  if (kind === 'maki' || kind === 'uramaki') {
+    const out = kind === 'maki' ? '#27463c' : '#f5ecde';
+    S(c, 0, -5, 5.6, 5.4, out, 2.6);
+    if (kind === 'maki') { S(c, 0, -5.5, 4.2, 4, '#f5ecde', 2.6, { edge: true }); S(c, 0, -7.2, 2.2, 1.6, '#4aaa3c', 2.4); R(c, -0.5, -7.5, 1.5, 1, '#f08a4b'); hdFace(c, -5.5, 2); }
+    else { S(c, 0, -5.5, 3.4, 3.2, '#27463c', 2.6, { edge: true }); S(c, 0, -5.8, 2.4, 2.2, '#e8404a', 2.4); for (const p of [[-4.5, -9], [1, -10], [4, -8], [-5, -4], [4, -2.5], [-2, -1]]) R(c, p[0], p[1], 0.5, 0.5, '#d9a82e'); hdFace(c, -3.5, 2); }
+  } else {
+    S(c, 0, -4, 5.4, 4, '#f5ecde', 3.4);
+    const top = kind === 'gamberetto' ? '#ff8a9a' : '#ffd450';
+    S(c, 0, -9.2, 6.6, 2.4, top, 4.2, { bend: u => u * u * 0.8, edge: true, stripe: kind === 'gamberetto' ? { col: '#ffe4e8', step: 3.5, w: 0.9, slope: 0.6, off: 0 } : null });
+    if (kind === 'tamago') S(c, 0, -6.2, 1.2, 5, '#27463c', 5);
+    hdFace(c, -5, 2.6);
+  }
+  c.restore();
+}
+function hdPrisoner(c, pr, x, y) {
+  S(c, x, y - 1, 9.5, 3.2, '#c8c6dc', 2); S(c, x, y - 1.5, 7.5, 2.2, '#f4f2fa', 2);
+  hdSushi(c, pr.kind, x, y - 3);
+  c.globalAlpha = 0.34; blob(c, x, y - 9, 9, 10, '#bfe6ff'); c.globalAlpha = 1;
+  R(c, x - 6.5, y - 14, 0.5, 6, '#ffffff'); R(c, x - 6, y - 16, 2, 0.5, '#ffffff'); R(c, x + 5, y - 7, 0.5, 3, '#ffffff');
+  S(c, x, y - 20, 1.6, 1.4, '#8fd3ff', 2); R(c, x - 9, y - 9, 0.5, 7, '#8fd3ff'); R(c, x + 8.5, y - 9, 0.5, 7, '#8fd3ff');
+}
+
+// ---------- Persone ----------
+function hdHuman(c, x, y, e, opt, F) {
+  const walk = e.moving ? Math.sin(e.anim * 12) : 0;
+  const legA = Math.max(0, walk * 2), legB = Math.max(0, -walk * 2);
+  const bw = opt.chubby ? 6.2 : 5, f = e.facing >= 0 ? 1 : -1;
+  for (const [lx, l] of [[-2.5, legA], [2.5, legB]]) { S(c, x + lx, y - 3.2 + l / 2, 1.6, 2.8 - l / 2, F(opt.pants), 4); S(c, x + lx + f * 0.5, y - 0.8 + l * 0.3, 2, 1, F('#3a2a3a'), 3); }
+  const reach = (e.state === 'chase' || e.state === 'charge') ? -3 : 0;
+  // braccio dietro
+  S(c, x - f * (bw + 0.6), y - 8 + reach, 1.4, 3, F(opt.vest ? '#333040' : opt.shirt), 3);
+  S(c, x, y - 8, bw, 3.8, F(opt.vest ? '#333040' : opt.shirt), 3.4, { edge: true });
+  if (opt.vest) { S(c, x, y - 8.4, 2, 3.2, F('#f4f4f4'), 4); R(c, x - 1.5, y - 11, 3, 1, F('#d62828')); R(c, x - 0.5, y - 10.5, 1, 1, F('#d62828')); }
+  if (opt.bib) { S(c, x, y - 8, 3.2, 3, F('#f8f8f8'), 3, { edge: true }); R(c, x - 1, y - 8, 2, 1.5, F('#d62828')); }
+  if (opt.apron) { S(c, x, y - 6.5, 3.2, 3.2, F('#dddde6'), 5, { edge: true }); R(c, x - 1.5, y - 8, 3, 0.5, F('#8a8a9a')); }
+  // braccio davanti, con la mano
+  const ay = y - 8 + reach;
+  S(c, x + f * (bw + 0.6), ay, 1.4, 3, F(opt.vest ? '#333040' : opt.shirt), 3, { edge: true }); S(c, x + f * (bw + 0.6), ay + 2.6, 1.4, 1.3, F(opt.skin), 2);
+  S(c, x - f * (bw + 0.6), ay + 2.6, 1.4, 1.3, F(opt.skin), 2);
+  // testa
+  S(c, x, y - 14.2, 4, 3.6, F(opt.skin), 2.6, { edge: true });
+  if (opt.bandana) { S(c, x, y - 17.2, 4.3, 1.6, F('#4a6fa5'), 2.4, { edge: true }); S(c, x - f * 4.6, y - 16.4, 1.3, 1, F('#4a6fa5'), 2); }
+  else { S(c, x - f * 0.4, y - 17, 4.2, 1.9, F(opt.hair), 2.4); S(c, x - f * 3.4, y - 15.4, 1.3, 2, F(opt.hair), 2.4); }
+  if (opt.hat) { S(c, x, y - 17.6, 6.6, 1, F('#e9d08a'), 2.6, { edge: true }); S(c, x, y - 19, 3.8, 1.6, F('#e9d08a'), 3); R(c, x - 3.5, y - 18.5, 7, 0.5, F('#c0563a')); }
+  if (opt.toque) { S(c, x, y - 19, 3.4, 1.6, F('#f4f2fa'), 4, { edge: true }); S(c, x - 2, y - 22, 2.4, 2.4, F('#f4f2fa'), 2); S(c, x + 2, y - 22, 2.4, 2.4, F('#f4f2fa'), 2); S(c, x, y - 23, 2.8, 2.6, F('#ffffff'), 2); }
+  const lx = x + f * 0.8;
+  hdEye(c, lx - 2.7, y - 15.7, 1.5, 2, f, F('#2a1838'), e.flash <= 0); hdEye(c, lx + 0.9, y - 15.7, 1.5, 2, f, F('#2a1838'), e.flash <= 0);
+  R(c, lx - 3, y - 17, 2, 0.5, F(opt.hair)); R(c, lx + 0.5, y - 17, 2, 0.5, F(opt.hair));
+  R(c, lx + f * 0.2, y - 14, 0.5, 1, F(hdRamp(opt.skin)[1]));
+  const open = 1 + Math.abs(Math.sin(e.anim * 6)) * 1.5;
+  R(c, lx - 1.5, y - 12.5, 3, open, F('#7a1830')); R(c, lx - 1.5, y - 12.5, 3, 0.5, F('#ffffff'));
+  if (e.state === 'charge') hdDash(c, x, y - 12, e.dirx, 4);
+}
+function hdTray(c, x, y, e, F) {
+  const tx = x + 9 * e.facing, ty = y - 15;
+  R(c, tx - (e.facing > 0 ? 3 : -2), ty + 1, 1, 4, F('#f1c27d'));
+  S(c, tx, ty, 5.4, 1.4, F('#a8a8c0'), 2.4, { edge: true }); R(c, tx - 4, ty - 0.5, 8, 0.5, F('#e8e8f8'));
+  S(c, tx - 1.5, ty - 2, 1.8, 1.2, F('#f5ecde'), 3); S(c, tx - 1.5, ty - 3, 2.2, 0.8, F('#f8854a'), 3); S(c, tx + 2.2, ty - 2.2, 1.4, 1.5, F('#27463c'), 3); R(c, tx + 1.8, ty - 3, 1, 1, F('#f5ecde'));
+}
+function hdChopsticks(c, x, y, e, F) {
+  const hx = x + 8 * e.facing, raise = e.throwT > 0 ? -4 : 0;
+  S(c, hx - 0.2, y - 12 + raise, 0.6, 5, F('#d9a86a'), 5, { edge: true }); S(c, hx + 2.2, y - 12 + raise, 0.6, 5, F('#d9a86a'), 5, { edge: true });
+  S(c, hx + 1, y - 8 + raise, 2, 1.5, F('#f1c27d'), 2.4, { edge: true });
+}
+function hdKnife(c, x, y, e, F) {
+  const hx = x + 8 * e.facing, raise = (e.state === 'charge' || e.throwT > 0) ? -5 : 0, f = e.facing > 0 ? 1 : -1;
+  S(c, hx + 0.5, y - 11.5 + raise, 0.9, 2.2, F('#8a4a30'), 4, { edge: true });
+  S(c, hx + 0.5 + f * 0.6, y - 16.5 + raise, 1.8, 3.6, F('#b8c0d8'), 4.5, { edge: true }); R(c, hx + 0.5 + f * 1.6, y - 19.5 + raise, 0.5, 5.5, F('#ffffff'));
+  if (e.state === 'charge') drawText(c, '!', x, y - 30, '#ffe066', 1, 'center');
+}
+function hdMop(c, x, y, e, F) {
+  const hx = x + 8 * e.facing, sw = e.moving ? Math.sin(e.anim * 12) * 2 : 0;
+  S(c, hx + 0.5, y - 11, 0.7, 9.5, F('#a96338'), 5, { edge: true });
+  S(c, hx + 0.5 + sw, y - 1.5, 3.2, 1.8, F('#d8d6e8'), 3, { edge: true });
+  for (let i = -2; i <= 2; i += 1.5) R(c, hx + 0.5 + sw + i, y - 1, 0.5, 2, F('#a8a4c0'));
+}
+
+// ---------- Animali ----------
+function hdCat(c, x, y, e, F) {
+  const fur = F(e.seed > 0.5 ? '#9c98b0' : '#ee9240'), dark = F(e.seed > 0.5 ? '#6c6886' : '#bc6430');
+  const st = e.state === 'pounce' ? 3 : 0, cr = e.state === 'crouch' ? 1 : 0, r = e.facing >= 0 ? 1 : -1;
+  const w = Math.sin(e.anim * 14);
+  // coda a punto interrogativo
+  const tw = Math.sin(e.anim * 5);
+  for (let i = 0; i < 6; i++) S(c, x - r * (5.5 + st + Math.sin(i * 0.5) * 2), y - 4 - i * 1.3 + tw * (i / 5), 1.2, 1.2, i > 3 ? dark : fur, 2);
+  S(c, x - 3.5, y - 1.2, 1.4, 1.6, dark, 3); S(c, x + 3, y - 1.2 + (e.moving ? w : 0) * 0.8, 1.4, 1.6, dark, 3);
+  S(c, x, y - 3.8 + cr * 0.6, 5.6 + st, 2.8 - cr * 0.5, fur, 2.6, { edge: true, stripe: { col: dark, step: 3.2, w: 1, slope: 0.5, off: 0 } });
+  S(c, x - r * 0.5 - 2, y - 1.4, 1.3, 1.5, fur, 3); S(c, x + r * 2.5, y - 1.4 + (e.moving ? -w : 0) * 0.8, 1.3, 1.5, fur, 3);
+  const hx = x + r * 4.5, hy = y - 7 + cr;
+  for (const d of [-2, 2]) { R(c, hx + d - 1, hy - 3.5, 2, 1.5, fur); R(c, hx + d - 0.5, hy - 4.5, 1, 1, fur); R(c, hx + d - 0.5, hy - 3, 1, 1, F('#f2a8b8')); }
+  S(c, hx, hy, 3.4, 2.8, fur, 2.4, { edge: true });
+  S(c, hx + r * 0.6, hy + 1.3, 1.8, 1, F('#f8ecdc'), 2);
+  hdEye(c, hx - 2 + r * 0.5, hy - 1, 1.5, 1.5, r, F('#2e7a3a'), e.flash <= 0); hdEye(c, hx + 0.5 + r * 0.5, hy - 1, 1.5, 1.5, r, F('#2e7a3a'), e.flash <= 0);
+  R(c, hx + r * 0.6 - 0.5, hy + 0.5, 1, 0.5, F('#e8607a'));
+  R(c, hx + r * 2.5, hy + 1, 2 * r, 0.5, F('#f8ecdc')); R(c, hx - r * 2.5, hy + 1, -2 * r, 0.5, F('#f8ecdc'));
+}
+function hdPigeon(c, x, y, e, F) {
+  const by = y - e.alt - 3, r = e.dirx >= 0 ? 1 : -1, flap = Math.sin(e.anim * 18);
+  const wing = d => { const wy = by - 1 - flap * 3; S(c, x + d * 5, wy, 3, 1.4, F('#a8a4bc'), 2.4, { edge: true }); R(c, x + d * 6, wy + 1, d * 2, 0.5, F('#6c6886')); };
+  wing(-r);
+  R(c, x - 2, by + 1.5, 0.5, 2, F('#ff8a3a')); R(c, x + 1, by + 1.5, 0.5, 2, F('#ff8a3a'));
+  S(c, x - r * 4.5, by - 1, 2.4, 1.2, F('#6c6886'), 2.4);
+  S(c, x, by - 1, 4.4, 2.8, F('#9a96b0'), 2.2, { edge: true });
+  S(c, x + r * 2, by - 3.2, 1.8, 1.4, F('#4a9a7a'), 2);
+  S(c, x + r * 3.8, by - 4.6, 2.2, 2.1, F('#7c78a0'), 2, { edge: true });
+  R(c, x + r * 5.8, by - 4.2, r * 1.5, 1, F('#ff9933')); R(c, x + r * 5.6, by - 5, r, 0.5, F('#f4f2fa'));
+  hdEye(c, x + r * 4.2 - 0.5, by - 5.5, 1, 1, r, F('#2a1838'), false); R(c, x + r * 4.2 - 0.5, by - 5.5, 0.5, 0.5, F('#ffd84a'));
+  wing(r);
+}
+function hdDeer(c, x, y, e, F) {
+  const fur = F('#a4683a'), light = F('#e0b488'), dark = F('#6a4228'), ant = F('#e8c890');
+  const r = e.facing >= 0 ? 1 : -1, run = e.state === 'charge', walk = e.moving ? Math.sin(e.anim * (run ? 24 : 12)) : 0;
+  const la = walk * 2, st = run ? 2 : 0;
+  const leg = (lx, l, col) => { const up = Math.max(0, l); S(c, x + lx, y - 3 + up / 2, 0.9, 3 - up / 2, col, 4); R(c, x + lx - 1, y - 1 + up * 0.2, 2, 1, F('#3a2030')); };
+  leg(-4, la, dark); leg(2, -la, dark);
+  S(c, x - r * (6.5 + st), y - 8.5, 1.4, 2, F('#f8f0e0'), 2);
+  S(c, x, y - 7.2, 6.4 + st, 3.4, fur, 2.5, { edge: true });
+  S(c, x, y - 5.2, 4.5 + st, 1.4, light, 2);
+  for (const p of [[-3, -9], [1, -8.5], [-1, -7], [3, -9.5]]) R(c, x + p[0], y + p[1], 1, 1, F('#f4dcb4'));
+  leg(-1.5, -la, fur); leg(4.5, la, fur);
+  const low = (e.state === 'windup' || run) ? 3 : 0, hx = x + r * (7 + st), hy = y - 13 + low;
+  for (let i = 0; i < 4; i++) S(c, x + r * (4.5 + st + i * 0.7), y - 9 - i * (1.2 - low * 0.25), 1.8, 1.8, fur, 2);
+  // corna (quella dietro, più scura)
+  const horn = (ox, col) => { const ax = hx + ox; R(c, ax - 0.5, hy - 5.5, 1, 3.5, col); R(c, ax - 2.5, hy - 5.5, 2, 1, col); R(c, ax - 3, hy - 7, 1, 1.5, col); R(c, ax + 0.5, hy - 6.5, 2, 1, col); R(c, ax + 2, hy - 8, 1, 1.5, col); R(c, ax - 1, hy - 8, 1, 2.5, col); };
+  horn(-r * 1.5, F('#b08c5c')); horn(r * 0.8, ant);
+  S(c, hx - r * 2.6, hy - 2.4, 1, 1.8, dark, 2);
+  S(c, hx, hy, 3, 2.7, fur, 2.3, { edge: true });
+  S(c, hx + r * 2.6, hy + 0.9, 1.8, 1.4, light, 2.2, { edge: true }); R(c, hx + r * 3.6, hy + 0.2, 1, 1, F('#3a2030'));
+  hdEye(c, hx + r * 0.5 - 0.7, hy - 1.3, 1.5, 1.5, r, F('#2a1838'), e.flash <= 0);
+  if (e.state === 'windup' || run) R(c, hx + r * 0.5 - 1, hy - 2.2, 2, 0.5, F('#6d2038'));
+  if (run) hdDash(c, x, y - 9, e.dirx);
+}
+function hdWolf(c, x, y, e, F) {
+  const fur = F('#7c7a94'), dark = F('#4e4c6a'), light = F('#c4c0d4');
+  const r = e.facing >= 0 ? 1 : -1, lunge = e.state === 'lunge', cr = e.state === 'crouch' ? 1 : 0;
+  const run = e.moving ? Math.sin(e.anim * 20) * 2 : 0, st = lunge ? 3 : 0;
+  const leg = (lx, l, col) => { const up = Math.max(0, l); S(c, x + lx, y - 2.3 + up / 2, 1, 2.4 - up / 2, col, 4); S(c, x + lx + r * 0.6, y - 0.6 + up * 0.3, 1.4, 0.8, col, 3); };
+  leg(-4, run, dark); leg(2, -run, dark);
+  const wag = Math.sin(e.anim * 6);
+  for (let i = 0; i < 4; i++) S(c, x - r * (6 + st + i * 1.2), y - 6.5 - i * 0.8 + wag * i * 0.3, 1.9 - i * 0.2, 1.7 - i * 0.2, i === 3 ? light : dark, 2);
+  S(c, x - r, y - 5.6 + cr * 0.6, 5.6 + st, 2.7 - cr * 0.4, fur, 2.4, { edge: true });
+  S(c, x - r, y - 7.6 + cr * 0.6, 4.4 + st, 1.2, dark, 2);
+  S(c, x + r * 2.6, y - 4.8, 2.6, 2.2, light, 2);
+  leg(-2, -run, fur); leg(4, run, fur);
+  const hx = x + r * (6.2 + st), hy = y - 8.4 + cr;
+  for (const d of [-1.8, 1.6]) { R(c, hx + d - 1, hy - 3.5, 2, 1.5, dark); R(c, hx + d - 0.5, hy - 4.5, 1, 1, dark); R(c, hx + d - 0.5, hy - 3, 0.5, 1, F('#c890a8')); }
+  S(c, hx, hy, 3.3, 2.8, fur, 2.3, { edge: true });
+  S(c, hx + r * 2.8, hy + 1, 2.2, 1.4, light, 2.4, { edge: true }); R(c, hx + r * 4.5 - 0.5, hy + 0.2, 1, 1, F('#2a1838'));
+  R(c, hx + r * 0.6 - 0.8, hy - 1, 1.5, 1, F('#ffd84a')); R(c, hx + r * 0.9 - 0.3, hy - 1, 0.5, 1, F('#2a1838')); R(c, hx + r * 0.6 - 1.2, hy - 1.8, 2.4, 0.5, F('#2a1838'));
+  if (lunge || cr) { R(c, hx + r * 1.5 - 0.5, hy + 2, r * 3, 1, F('#7a1830')); for (let i = 0; i < 3; i++) R(c, hx + r * (1.5 + i), hy + 2, 0.5, 0.5, F('#ffffff')); }
+}
+// Orso (e Grande Orso in scala 2)
+function hdBear(c, e, big, F, r, walk) {
+  const fur = F(big ? '#6a4226' : '#7c5232'), light = F(big ? '#bc8c58' : '#c09a66'), dark = F(big ? '#452818' : '#52341e');
+  const f = r ? 1 : -1;
+  const leg = (lx, l, col) => { const up = Math.max(0, l); S(c, lx, -2.2 + up / 2, 2, 2.4 - up / 2, col, 3, { edge: true }); R(c, lx + f * 0.5 - 1, -0.5 + up * 0.3, 0.5, 0.5, F('#f6f2e6')); R(c, lx + f * 1.5 - 1, -0.5 + up * 0.3, 0.5, 0.5, F('#f6f2e6')); };
+  leg(-4.5, walk, dark); leg(4.5, -walk, dark);
+  S(c, 0, -7, 7.6, 5.4, fur, 2.6, { edge: true });
+  S(c, -f * 1.5, -10, 5, 2.6, fur, 2, { lift: 0.3 });
+  S(c, f * 1.5, -5.4, 4, 3, light, 2.2);
+  if (big) for (const p of [[-2, -10.5], [2, -9.5], [0, -8], [-5, -8], [4, -11]]) { R(c, p[0], p[1], 1, 1, F('#ffd84a')); R(c, p[0], p[1], 0.5, 0.5, F('#fff8d0')); }
+  if (e.state === 'windup' && e.attack === 'slam' || e.state === 'slam') { S(c, -8, -9, 2, 3, fur, 2.4, { edge: true }); S(c, 8, -9, 2, 3, fur, 2.4, { edge: true }); }
+  else S(c, -f * 5.5, -6, 2, 3.4, dark, 2.4, { edge: true });
+  // testa
+  const hx = f * 5.5, k = big ? 1.16 : 1, hy = -13.4;
+  S(c, hx - 3 * k, hy - 3 * k, 1.7, 1.6, fur, 2, { edge: true }); S(c, hx + 3 * k, hy - 3 * k, 1.7, 1.6, fur, 2, { edge: true });
+  R(c, hx - 3 * k - 0.5, hy - 3 * k - 0.5, 1, 1, F('#d88a8a')); R(c, hx + 3 * k - 0.5, hy - 3 * k - 0.5, 1, 1, F('#d88a8a'));
+  S(c, hx, hy, 4.4 * k, 3.8 * k, fur, 2.4, { edge: true });
+  S(c, hx + f * 2, hy + 1.3, 2.5, 1.8, light, 2.2, { edge: true }); S(c, hx + f * 3.2, hy + 0.4, 1, 0.7, F('#2a1838'), 2, { flat: true });
+  const red = big && e.phase === 3, eyeCol = F(red ? '#e83030' : '#2a1838');
+  if (e.state === 'sleep') { R(c, hx - 2 + f, hy - 1, 1.5, 0.5, F('#2a1838')); R(c, hx + 0.5 + f, hy - 1, 1.5, 0.5, F('#2a1838')); }
+  else if (e.state === 'stun' || e.dying) { hdCross(c, hx - 2.5 + f, hy - 2, eyeCol); hdCross(c, hx + 0.5 + f, hy - 2, eyeCol); }
+  else { hdEye(c, hx - 2.2 + f * 0.8, hy - 2, 1.5, 1.5, f, eyeCol, e.flash <= 0); hdEye(c, hx + 0.7 + f * 0.8, hy - 2, 1.5, 1.5, f, eyeCol, e.flash <= 0); for (let i = 0; i < 3; i++) { R(c, hx - 2.8 + f * 0.8 + i * 0.8, hy - 3.5 + i * 0.3, 1, 0.5, dark); R(c, hx + 1.8 + f * 0.8 - i * 0.8, hy - 3.5 + i * 0.3, 1, 0.5, dark); } }
+  if (e.state === 'roar' || e.state === 'windup') { R(c, hx + f * 2 - 1.5, hy + 2, 3, 1.5, F('#7a1830')); R(c, hx + f * 2 - 1.5, hy + 2, 0.5, 0.5, F('#ffffff')); R(c, hx + f * 2 + 1, hy + 2, 0.5, 0.5, F('#ffffff')); }
+  if (big) { for (let i = 0; i < 3; i++) R(c, hx - f * (3 - i * 0.4), hy - 1.5 + i * 0.8, 0.5, 0.8, F('#d8a070')); } // cicatrice
+  // zampe
+  const claws = (px, py, d) => { for (let i = 0; i < 3; i++) R(c, px - 1.5 + i * 1.2, py, 0.5, 1.2 * d, F('#f6f2e6')); };
+  if (e.state === 'windup' && e.attack !== 'slam') { S(c, hx + f * 4, -15, 2.2, 3.4, fur, 2.4, { edge: true }); claws(hx + f * 4, -19, 1); }
+  else if (e.state === 'swipe') { S(c, hx + f * 4.5, -10, 2.8, 2.4, fur, 2.4, { edge: true }); claws(hx + f * 6.5, -10, 1); c.fillStyle = 'rgba(255,255,255,0.75)'; for (let i = 0; i < 3; i++) c.fillRect(hx + f * (7 + i) - (r ? 0 : 5), -14 + i * 3, 5, 0.5); }
+  else if (!(e.state === 'slam' || e.state === 'windup')) S(c, f * 6.5, -4.5, 2, 2.8, fur, 2.4, { edge: true });
+  if (e.state === 'charge') hdDash(c, 0, -12, e.dirx, 4);
+}
+// Calamaro di Fuoco (e Tako Inferno in scala 2)
+function hdSquid(c, e, big, F) {
+  const body = F(big ? '#dc4630' : '#f4702e'), dark = F(big ? '#a02c22' : '#cc4428'), light = F(big ? '#f8783a' : '#ffba50');
+  const puff = (e.state === 'windup' || e.recoilT > 0) ? 1 : 0, bob = Math.sin(e.anim * 3);
+  const n = big ? 6 : 4;
+  for (let i = 0; i < n; i++) {
+    const tx = -5 + i * (big ? 2 : 3.3) + 0.5, w = Math.sin(e.anim * 5 + i * 1.3);
+    for (let s = 0; s < 4; s++) S(c, tx + w * s * 0.7 + (i - (n - 1) / 2) * s * 0.35, -3 + s * 1.5, 1.4 - s * 0.22, 1.2, s > 1 ? dark : body, 2);
+    if (big) R(c, tx + w * 2.1 + (i - 2.5) - 0.5, 2.5, 1, 0.5, F('#ffc0b0'));
+  }
+  S(c, 0, -8.6 + bob, 6.6 + puff, 6, body, 2.4, { edge: true });
+  S(c, -5.5 - puff, -12 + bob, 1.6, 2.4, dark, 2); S(c, 5.5 + puff, -12 + bob, 1.6, 2.4, dark, 2);
+  S(c, 0, -4.8 + bob, 4.6, 1.6, light, 2);
+  if (big) for (const p of [[-3, -12.5], [3, -11.5], [-5, -7], [4.5, -6]]) S(c, p[0], p[1] + bob, 0.9, 0.9, light, 2);
+  const ex = e.facing >= 0 ? 0.8 : -0.8, red = big && e.phase === 3;
+  for (const sx of [-2.7, 2.7]) { S(c, sx + ex, -8.5 + bob, 2.1, 2.2, F('#fffaf0'), 2.2, { edge: true }); R(c, sx + ex * 1.6 - 0.8, -9 + bob, 1.5, 1.5, F(red ? '#ff2020' : '#2a1838')); R(c, sx + ex * 1.6 - 0.8, -9 + bob, 0.5, 0.5, F('#ffffff')); }
+  for (let i = 0; i < 4; i++) { R(c, -5 + ex + i, -12 + bob + i * 0.4, 1, 0.5, F('#4a1420')); R(c, 4 + ex - i, -12 + bob + i * 0.4, 1, 0.5, F('#4a1420')); }
+  if (puff) S(c, ex, -5 + bob, 1.3, 1.2, F('#4a1420'), 2, { flat: true }); else R(c, -1 + ex, -5.5 + bob, 2, 0.5, F('#4a1420'));
+  const fl = Math.sin(e.anim * 22) * 0.5 + 0.5;
+  S(c, 0, -15.5 + bob - fl, 1.6, 2.2 + fl, F('#ff7a1a'), 2); S(c, 0, -15 + bob - fl * 0.5, 0.9, 1.3, F('#ffd84a'), 2, { flat: true });
+  if (big) { S(c, -3.6, -14.5 + bob + fl, 1.2, 1.8, F('#ff7a1a'), 2); S(c, 3.6, -14.5 + bob - fl, 1.2, 1.8, F('#ff7a1a'), 2); R(c, -0.5, -19 + bob - fl, 1, 1.5, F('#fff8d0')); }
+}
+function hdSnake(c, x, y, e, F) {
+  const dx = e.dirx || e.facing || 1, dy = e.diry || 0, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
+  for (let i = 7; i >= 1; i--) {
+    const t = i * 0.6, w = Math.sin(e.wig - t * 1.1) * 3, sx = x - ux * t * 3 - uy * w, sy = y - 3 - uy * t * 3 + ux * w;
+    const sz = 2.1 - i * 0.16;
+    S(c, sx, sy, sz, sz, F('#5cb034'), 2);
+    if (i % 2 === 0) R(c, sx - 0.5, sy - sz * 0.6, 1, 1, F('#b070cc'));
+    else R(c, sx - 0.5, sy + sz * 0.3, 1, 0.5, F('#d8e870'));
+  }
+  const hx = x + ux * 2, hy = y - 4.5 + uy * 2;
+  if (Math.floor(e.anim * 4) % 3 === 0) { const tx = hx + ux * 4, ty = hy + uy * 3 + 0.5; R(c, Math.abs(ux) > 0.5 ? tx - 1.5 : tx - 0.25, Math.abs(ux) > 0.5 ? ty : ty - 1.5, Math.abs(ux) > 0.5 ? 3 : 0.5, Math.abs(ux) > 0.5 ? 0.5 : 3, F('#e8303f')); R(c, tx + ux * 2, ty + uy * 2 - 0.5, 0.5, 0.5, F('#e8303f')); }
+  S(c, hx, hy, 3.3, 2.7, F('#68bc3c'), 2.3, { edge: true });
+  for (const d of [-1.4, 1.4]) { const ex = hx + ux * 1 - uy * d, ey = hy - 0.6 + uy * 1 + ux * d * 0.6; R(c, ex - 0.8, ey - 0.8, 1.5, 1.5, F('#ffd84a')); R(c, ex - 0.3 + ux * 0.4, ey - 0.8, 0.5, 1.5, F('#2a1838')); }
+}
+function hdChicken(c, x, y, e, F) {
+  const r = e.facing >= 0 ? 1 : -1, rec = e.recoilT > 0 ? 2 : 0, firing = e.state === 'fire';
+  const bx = x - r * rec, bob = firing ? (Math.floor(e.anim * 30) % 2) : 0;
+  const walk = e.moving && !firing ? Math.sin(e.anim * 14) : 0;
+  for (const [lx, l] of [[-1.8, walk], [1.4, -walk]]) { R(c, bx + lx, y - 2.5, 0.5, 2.5 + Math.max(0, l), F('#ff9a30')); R(c, bx + lx - 0.5, y - 0.5 + Math.max(0, l), 2, 0.5, F('#ff9a30')); }
+  for (let i = 0; i < 3; i++) S(c, bx - r * (5 + i * 0.6), y - 8 - i * 1.6 + bob, 2, 1.1, F('#dcd8ec'), 2, { edge: true });
+  S(c, bx, y - 6 + bob, 5, 3.8, F('#f8f4ee'), 2.2, { edge: true });
+  const hx = bx + r * 3, hy = y - 11.5 + bob;
+  for (let i = 0; i < 3; i++) S(c, hx - 1.4 + i * 1.3, hy - 2.8 - (i === 1 ? 0.6 : 0), 0.9, 1.3, F('#e8303f'), 2);
+  S(c, hx, hy, 2.8, 2.7, F('#f8f4ee'), 2.2, { edge: true });
+  R(c, hx + r * 2.5, hy - 0.5, r * 2, 1, F('#ffb347')); R(c, hx + r * 2.5, hy + 0.5, r, 0.5, F('#d9801e'));
+  S(c, hx + r * 2.3, hy + 2, 0.8, 1.1, F('#e8303f'), 2);
+  hdEye(c, hx + r * 0.6 - 0.6, hy - 1.2, 1.2, 1.5, r, F('#2a1838'), e.flash <= 0); R(c, hx + r * 0.6 - 1.2, hy - 2, 2.4, 0.5, F('#4a1420'));
+  // mitraglietta e ala che la regge
+  S(c, bx + r * 3, y - 4.5 + bob, 3.6, 1.2, F('#5a5c78'), 5, { edge: true }); S(c, bx + r * 7, y - 4.7 + bob, 1, 0.8, F('#8894b4'), 4);
+  S(c, bx + r * 2.5, y - 2.8 + bob, 0.9, 1.3, F('#8a4a30'), 4, { edge: true });
+  S(c, bx - r * 0.5, y - 5.5 + bob, 2.8, 1.8, F('#e8e4f4'), 2, { edge: true });
+  if (e.recoilT > 0.05) { const mx = bx + r * 9.5; S(c, mx, y - 4.7 + bob, 2.2, 2, F('#ffd84a'), 1.4, { flat: true }); S(c, mx, y - 4.7 + bob, 1, 1, '#fff8d0', 2, { flat: true }); }
+  if (e.state === 'aim' && e.fireCd < 0.4 && Math.floor(e.anim * 8) % 2 === 0) drawText(c, '!', x, y - 24, '#ffe066', 1, 'center');
+}
+
+// ---------- Alieni ----------
+function hdAlien(c, x, y, e, o, F) {
+  const w = o.w || 6, hh = o.headH || 6, bodyH = o.bodyH || 6, walk = e.moving ? Math.sin(e.anim * 13) : 0;
+  const skin = F('#66d866'), dk = F('#34983c'), suit = F('#7a36a0'), suitL = F('#b070d0');
+  for (const [lx, l] of [[-w / 2 + 1.8, Math.max(0, walk * 2)], [w / 2 - 1.8, Math.max(0, -walk * 2)]]) { S(c, x + lx, y - 2.2 + l / 2, 1.2, 2.2 - l / 2, o.suit ? suit : dk, 4); S(c, x + lx, y - 0.6 + l * 0.4, 1.7, 0.9, F('#3a2450'), 3); }
+  const top = y - 3 - bodyH;
+  S(c, x, top + bodyH / 2, w / 2 + 0.3, bodyH / 2 + 0.6, o.suit ? suit : skin, 3, { edge: true });
+  if (o.suit) { S(c, x, top + bodyH / 2, 1.2, bodyH / 2 - 0.6, suitL, 4); R(c, x - w / 2 + 0.5, top + bodyH - 1.5, w - 1, 0.5, F('#ffd84a')); }
+  else for (const d of [-1, 1]) S(c, x + d * (w / 2 + 0.6), top + bodyH / 2, 0.8, 2, dk, 3);
+  if (o.armor) { R(c, x - w / 2, top + 1, w, 0.5, F('#d8d8ec')); S(c, x, top + 1, w / 2 + 1, 1.3, F('#a8a8c4'), 4, { edge: true }); for (const d of [-1, 1]) S(c, x + d * (w / 2 + 1), top + 2, 2, 2.4, F('#a8a8c4'), 2.4, { edge: true }); }
+  const hw = o.headW || w + 2, hy = top - hh / 2;
+  if (o.antenna) { R(c, x - 0.25, hy - hh / 2 - 3, 0.5, 3, dk); S(c, x, hy - hh / 2 - 3.5, 1.2, 1.2, F(o.antennaCol || '#ff4fd8'), 2); }
+  S(c, x, hy, hw / 2 + 0.4, hh / 2 + 0.8, skin, 2.2, { edge: true });
+  S(c, x, hy + hh / 2, hw / 2 - 1.6, 1, skin, 2);
+  const ex = e.facing >= 0 ? 0.8 : -0.8;
+  for (const sx of [-2.2, 2.2]) { S(c, x + sx + ex, hy - 0.2, 1.4, 1.9, F('#24123a'), 2, { flat: true }); R(c, x + sx + ex - 0.8, hy - 1.5, 0.5, 1, F('#ffffff')); R(c, x + sx + ex + 0.3, hy + 0.8, 0.5, 0.5, F('#8a6ab0')); }
+  if (o.mouth) { R(c, x - 1.5 + ex, hy + hh / 2 - 0.8, 3, 1, F('#3a1420')); R(c, x - 1 + ex, hy + hh / 2 - 0.8, 0.5, 0.5, F('#ffffff')); R(c, x + 0.8 + ex, hy + hh / 2 - 0.8, 0.5, 0.5, F('#ffffff')); }
+  else R(c, x - 0.8 + ex, hy + hh / 2 - 0.3, 1.5, 0.5, dk);
+}
+function hdLaserAlien(c, x, y, e, F) {
+  hdAlien(c, x, y, e, { w: 7, bodyH: 7, headH: 6, headW: 9, suit: true, antenna: true, antennaCol: '#3fbf3f' }, F);
+  const f = e.facing >= 0 ? 1 : -1, gx = x + f * 6.5, gy = y - 8;
+  S(c, gx, gy, 3.2, 1.3, F('#50506c'), 4, { edge: true }); S(c, gx - f, gy - 1.2, 1.4, 1, F('#3fbf3f'), 2.4); R(c, gx + f * 3 - 0.5, gy - 1.5, 1, 3, F('#a8a8c4'));
+  S(c, gx - f * 1.5, gy + 1.3, 1.2, 1.1, F('#66d866'), 2, { edge: true });
+  if (e.state === 'charge') { const g = Math.sin(e.anim * 40) * 0.4; S(c, gx + f * 5, gy, 1.6 + g, 1.6 + g, F('#ff4fd8'), 2); R(c, gx + f * 5 - 0.5, gy - 0.5, 1, 1, '#ffffff'); drawText(c, '!', x, y - 28, '#ff4fd8', 1, 'center'); }
+  else if (e.throwT > 0) S(c, gx + f * 5, gy, 2, 1.8, '#ffd0f4', 1.4, { flat: true });
+}
+function hdHeavyAlien(c, x, y, e, F) {
+  hdAlien(c, x, y, e, { w: 11, bodyH: 9, headH: 6, headW: 9, suit: true, armor: true, mouth: true }, F);
+  const up = e.state === 'windup';
+  for (const d of [-1, 1]) { const ax = x + d * 8, ay = up ? y - 15 : y - 8; S(c, ax, ay, 1.6, 2.8, F('#8890b0'), 3, { edge: true }); S(c, ax + d * 0.3, ay + (up ? -3.2 : 3), 2.4, 2.2, F('#b0b4d0'), 2.6, { edge: true }); R(c, ax - 1, ay + (up ? -3.5 : 3), 2, 0.5, F('#ff4fd8')); }
+}
+function hdHunter(c, x, y, e, F) {
+  const st = e.state === 'pounce' ? 3 : 0, cr = e.state === 'crouch' ? 2 : 0;
+  const walk = e.moving ? Math.sin(e.anim * 11) : 0;
+  const f = e.facing >= 0 ? 1 : -1, ex = f * 0.8;
+  for (const [lx, l] of [[-2, Math.max(0, walk * 2)], [2, Math.max(0, -walk * 2)]]) { S(c, x + lx, y - 3 + l / 2, 1.2, 3 - l / 2, F('#245a2a'), 4); S(c, x + lx + f * 0.5, y - 0.7 + l * 0.3, 1.8, 0.9, F('#3a2450'), 3); }
+  S(c, x, y - 8.5 + cr * 0.7, 4.4, 4.4 - cr * 0.6, F('#3aa044'), 2.6, { edge: true });
+  S(c, x, y - 8 + cr * 0.7, 2.4, 2.8, F('#245a2a'), 3); R(c, x - 4, y - 8 + cr, 8, 0.5, F('#ffd84a'));
+  S(c, x, y - 16 + cr, 4, 4, F('#3aa044'), 2.2, { edge: true }); S(c, x, y - 19.5 + cr, 2, 1.2, F('#3aa044'), 2);
+  for (const sx of [-2, 2]) { S(c, x + sx + ex, y - 16 + cr, 1.3, 1.2, F('#ff4040'), 2); R(c, x + sx + ex - 0.5, y - 16.5 + cr, 0.5, 0.5, F('#ffffff')); R(c, x + sx + ex - 1.5, y - 17.8 + cr, 3, 0.5, F('#124018')); }
+  const open = 1 + Math.floor(e.anim * 6) % 2;
+  R(c, x - 2 + ex, y - 14 + cr, 4, open, F('#24101a')); for (let i = 0; i < 4; i++) R(c, x - 2 + ex + i, y - 14 + cr, 0.5, 0.5, F('#ffffff'));
+  // il retino acchiappa-sushi
+  const nx = x + f * (6.5 + st);
+  S(c, nx, y - 14 + cr, 0.7, 8, F('#a96338'), 5, { edge: true });
+  S(c, nx, y - 24 + cr, 4, 3.4, F('#dcdcf0'), 2.4, { edge: true }); S(c, nx, y - 24 + cr, 3, 2.5, F('#3a3450'), 2.4, { flat: true });
+  for (let i = -2; i <= 2; i += 1.5) { R(c, nx + i, y - 26.2 + cr, 0.5, 4.4, F('#a8a4c0')); R(c, nx - 2.8, y - 24 + cr + i * 0.8, 5.6, 0.5, F('#a8a4c0')); }
+  S(c, x + f * 4.8, y - 9 + cr, 1.5, 1.4, F('#3aa044'), 2, { edge: true });
+  if (e.hunting && Math.floor(e.anim * 4) % 4 === 0) drawText(c, '!', x, y - 32, '#ff4040', 1, 'center');
+}
+function hdDrone(c, x, y, e, F) {
+  const by = y - e.alt - 3, spin = Math.abs(Math.sin(e.anim * 37));
+  for (const d of [-1, 1]) { R(c, x + d * 6 - 0.25, by - 5.5, 0.5, 3, F('#6a6a88')); S(c, x + d * 6, by - 6, 1.5 + spin * 3, 0.6, F('#d0d0e8'), 2); }
+  R(c, x - 6, by - 2.5, 12, 0.5, F('#6a6a88'));
+  S(c, x, by - 1, 5.8, 3.4, F('#a0a0bc'), 2.3, { edge: true }); R(c, x - 5, by + 0.5, 10, 0.5, F('#6a6a88'));
+  const lx = x + (e.dirx >= 0 ? 1.2 : -1.2);
+  S(c, lx, by - 1.3, 2.2, 2, F('#3a2450'), 2); S(c, lx, by - 1.3, 1.4, 1.3, F(Math.floor(e.anim * 8) % 2 ? '#ff4040' : '#ff8080'), 2); R(c, lx - 0.8, by - 2, 0.5, 0.5, F('#ffffff'));
+  for (const d of [-4, 3]) S(c, x + d + 0.5, by + 2.5, 0.8, 1.4, F('#6a6a88'), 4);
+  if (e.throwT > 0) S(c, x, by + 4, 1.6, 1.6, '#ffd0f4', 1.4, { flat: true });
+}
+function hdGenerator(c, x, y, e, F) {
+  S(c, x, y - 4.5, 7.6, 5, F('#66667e'), 6, { edge: true }); R(c, x - 6.5, y - 9, 13, 0.5, F('#a0a0bc'));
+  const pulse = 0.5 + 0.5 * Math.sin(e.anim * 9);
+  S(c, x, y - 15, 3.4, 6, F('#9ef2c0'), 3.6, { edge: true }); S(c, x, y - 14.5, 2.2, 4.6, F(pulse > 0.5 ? '#3fbf4f' : '#5fdc6a'), 3); S(c, x, y - 15 + pulse * 3 - 1.5, 1, 1, '#ffffff', 2, { flat: true }); R(c, x - 2.5, y - 19, 0.5, 6, F('#ffffff'));
+  S(c, x, y - 21, 4.4, 1.3, F('#8a8aa4'), 4, { edge: true }); S(c, x, y - 10, 4.4, 1.2, F('#8a8aa4'), 4, { edge: true });
+  R(c, x + 5, y - 16, 0.5, 6, F('#a0a0bc')); S(c, x + 5.5, y - 17, 1.6, 0.9, F('#ff4fd8'), 2);
+  S(c, x - 4, y - 6, 1.2, 1.1, F(e.hp < e.maxHp / 2 ? '#ff4040' : '#3fbf3f'), 2); S(c, x - 4, y - 3, 1.2, 1.1, F('#3fbf3f'), 2);
+  for (let i = 0; i < 4; i++) R(c, x + i * 1.5 - 0.5, y - 5.5, 0.5, 3, F('#3a3450'));
+  if (e.hp < e.maxHp / 2 && Math.random() < 0.3) R(c, x + rnd(-6, 6) | 0, y - 12 + (rnd(-6, 6) | 0), 1, 1, '#ffd84a');
+}
+// L'Imperatore Gnam-Zor (dentro la translate del disco)
+function hdGnamzor(c, e, F) {
+  S(c, 0, 6, 6, 1.6, F('#66667e'), 3);
+  S(c, 0, -9, 10.5, 8.5, F('#78d4ea'), 2.1, { edge: true });
+  S(c, 0, 1, 22.5, 6.4, F('#8c8ca8'), 2.1, { edge: true }); S(c, 0, -1.2, 21, 4.6, F('#b4b4cc'), 2.1); S(c, 0, -3.2, 16, 2.6, F('#cccce0'), 2.2);
+  R(c, -21, 2, 42, 0.5, F('#4e4e6a'));
+  for (let i = -5; i <= 5; i += 1) R(c, i * 4, -0.5, 0.5, 0.5, F('#6a6a88'));
+  for (let i = -3; i <= 3; i++) { const on = (i + Math.floor(e.anim * 6)) % 2 === 0; S(c, i * 6, 4, 1.6, 1.4, F(on ? '#ff4fd8' : '#3fbf3f'), 2); if (on) R(c, i * 6 - 0.5, 3.2, 0.5, 0.5, '#ffffff'); }
+  // l'imperatore
+  S(c, 0, -6.6, 6.4, 3.8, F('#7a36a0'), 2.6, { edge: true }); S(c, 0, -6.6, 2.2, 2.8, F('#ffd84a'), 3); R(c, -0.5, -8.5, 1, 4, F('#d9a21e'));
+  for (const d of [-1, 1]) S(c, d * 6.5, -6, 1.6, 1.6, F('#66d866'), 2, { edge: true });
+  S(c, 0, -13, 5.6, 4.2, F('#66d866'), 2.3, { edge: true });
+  const ex = e.facing >= 0 ? 0.8 : -0.8, red = e.phase === 3;
+  for (const sx of [-2.4, 2.4]) { S(c, sx + ex, -14, 1.5, 1.5, F(red ? '#ff2020' : '#24123a'), 2, { flat: true }); R(c, sx + ex - 0.8, -15, 0.5, 1, F('#ffffff')); R(c, sx + ex - 1.8, -16.2, 3.6, 0.5, F('#1a5a24')); }
+  const open = e.state === 'windup' || e.state === 'tractor' ? 3 : 1 + Math.floor(e.anim * 3) % 2;
+  R(c, -3 + ex, -12, 6, open, F('#6a1420')); for (let i = 0; i < 6; i++) R(c, -3 + ex + i, -12, 0.5, 0.5, F('#ffffff')); if (open > 2) S(c, ex, -9.4, 2, 0.8, F('#e8607a'), 2);
+  S(c, 0, -17.6, 3.6, 1.4, F('#ffd84a'), 4, { edge: true }); for (const [px, h] of [[-3, 1.5], [0, 2.5], [2.6, 1.5]]) { R(c, px, -19 - h, 0.5, h, F('#ffd84a')); R(c, px - 0.25, -19 - h, 1, 1, F('#fff2b0')); }
+  S(c, 0, -17.4, 0.8, 0.8, F('#ff4fd8'), 2);
+  // riflessi sulla cupola
+  R(c, -8, -12, 0.5, 5, '#e8faff'); R(c, -7, -15, 0.5, 2, '#e8faff'); R(c, -5.5, -16.5, 2, 0.5, '#e8faff');
+}
+function hdRat(c, x, y, e, F) {
+  const r = e.facing >= 0 ? 1 : -1, st = e.state === 'pounce' ? 2 : 0, cr = e.state === 'crouch' ? 1 : 0;
+  for (let i = 0; i < 6; i++) R(c, x - r * (5 + st + i) - 0.5, y - 2.5 + Math.sin(e.anim * 8 + i * 0.8) * 0.9, 1, 0.5, F('#f2a8bc'));
+  S(c, x - 2.5, y - 0.7, 1, 0.8, F('#f2a8bc'), 2); S(c, x + 2.5, y - 0.7, 1, 0.8, F('#f2a8bc'), 2);
+  S(c, x - r * 0.5, y - 3 + cr * 0.5, 4.6 + st, 2.4 - cr * 0.4, F('#948ea8'), 2.3, { edge: true });
+  const hx = x + r * 4.6, hy = y - 4 + cr;
+  S(c, hx - r * 1.2, hy - 2.4, 1.6, 1.6, F('#948ea8'), 2, { edge: true }); R(c, hx - r * 1.2 - 0.5, hy - 2.8, 1, 1, F('#f2a8bc'));
+  S(c, hx, hy, 2.6, 2, F('#a49eb8'), 2, { edge: true }); S(c, hx + r * 2.2, hy + 0.6, 1.4, 0.9, F('#a49eb8'), 2);
+  R(c, hx + r * 3.3 - 0.25, hy + 0.2, 0.5, 0.8, F('#f2a8bc'));
+  hdEye(c, hx + r * 0.4 - 0.6, hy - 1, 1.2, 1.2, r, F('#2a1838'), e.flash <= 0);
+  R(c, hx + r * 2.5, hy + 1.4, r * 2, 0.5, F('#f4f2fa'));
+}
+function hdFrozenFish(c, x, y, e, F) {
+  const f = e.facing >= 0 ? 1 : -1;
+  S(c, x - f * 7.2, y - 6, 1.6, 1.6, F('#5090b4'), 2, { edge: true }); S(c, x - f * 7.2, y - 2.2, 1.6, 1.6, F('#5090b4'), 2, { edge: true });
+  S(c, x - f * 5.8, y - 4, 1.6, 1.4, F('#5090b4'), 2);
+  S(c, x - f, y - 7, 2.4, 1.6, F('#5090b4'), 2);
+  S(c, x, y - 4, 6.4, 3.4, F('#80bcd8'), 2.2, { edge: true, stripe: { col: F('#a8dcf0'), step: 2.6, w: 0.6, slope: -0.8, off: 0 } });
+  S(c, x, y - 2.6, 4.6, 1.3, F('#d8f2fc'), 2);
+  S(c, x + f * 3.4, y - 5, 1.5, 1.5, F('#f4fcff'), 2, { edge: true }); R(c, x + f * 3.7 - 0.5, y - 5.5, 1, 1, F('#2a1838'));
+  R(c, x + f * 4.5 - 1, y - 2.8, 2, 0.5, F('#2a4a6a')); R(c, x + f * 1.4, y - 5.5, 0.5, 3, F('#5090b4'));
+  R(c, x - 2, y - 7, 1.5, 0.5, F('#ffffff')); R(c, x - 1, y - 8, 0.5, 1.5, F('#ffffff')); R(c, x + 1, y - 1.5, 2, 0.5, F('#ffffff'));
+  if (e.state === 'charge') hdDash(c, x, y - 4, e.dirx, 2, 'rgba(216,242,252,0.7)');
+}
+// Lo Chef (dentro la translate + scala 2)
+function hdChef(c, e, F) {
+  const r = e.facing >= 0 ? 1 : -1, gold = e.phase === 3;
+  const walk = e.moving ? Math.sin(e.anim * 11) : 0;
+  for (const [lx, l] of [[-2.5, Math.max(0, walk * 2)], [2.5, Math.max(0, -walk * 2)]]) { S(c, lx, -2.8 + l / 2, 1.7, 2.6 - l / 2, F('#3a3450'), 4); S(c, lx + r * 0.6, -0.7 + l * 0.3, 2.1, 0.9, F('#24182a'), 3); }
+  // bacchette giganti (dietro)
+  const bx = r > 0 ? -9 : 7, fwd = e.state === 'charge' ? r * 14 : 0, by = -15 + (fwd ? 8 : 0);
+  S(c, bx + fwd + 0.5, by, 0.6, 7, F('#d9a86a'), 5, { edge: true }); S(c, bx + fwd + 2.5, by, 0.6, 7, F('#d9a86a'), 5, { edge: true });
+  S(c, 0, -8.8, 7.2, 5, F('#f4f2fa'), 3, { edge: true });
+  S(c, -r * 6.8, -9, 1.8, 3.6, F('#e4e0f0'), 2.6, { edge: true }); S(c, -r * 6.8, -5.4, 1.5, 1.4, F('#f1c27d'), 2, { edge: true });
+  R(c, -0.25, -13, 0.5, 8.5, F('#b8b4cc'));
+  for (const py of [-12, -10, -8]) { S(c, -1.6, py, 0.7, 0.7, F('#3a3450'), 2); S(c, 1.6, py, 0.7, 0.7, F('#3a3450'), 2); }
+  S(c, 0, -13, 5, 1.1, F(gold ? '#ffd84a' : '#d0402e'), 3, { edge: true }); R(c, -1, -12.5, 2, 2, F(gold ? '#d9a21e' : '#a02c22'));
+  R(c, -5.5, -5, 11, 1, F('#3a3450'));
+  // testa
+  S(c, 0, -17, 4.8, 3.8, F('#f1c27d'), 2.6, { edge: true });
+  for (const d of [-1, 1]) S(c, d * 5, -16.6, 0.9, 1.2, F('#f1c27d'), 2);
+  const ex = r * 0.8;
+  for (let i = 0; i < 4; i++) { R(c, -3.8 + ex + i * 0.8, -19 + i * 0.35, 1, 0.6, F('#2a1838')); R(c, 2.8 + ex - i * 0.8, -19 + i * 0.35, 1, 0.6, F('#2a1838')); }
+  hdEye(c, -2.8 + ex, -18, 1.8, 1.4, r, F(gold ? '#ff4040' : '#2a1838'), e.flash <= 0); hdEye(c, 1 + ex, -18, 1.8, 1.4, r, F(gold ? '#ff4040' : '#2a1838'), e.flash <= 0);
+  S(c, ex, -16, 1.1, 1.2, F('#e8a868'), 2);
+  S(c, -2.6 + ex, -14.6, 2.6, 0.9, F('#342640'), 2); S(c, 2.6 + ex, -14.6, 2.6, 0.9, F('#342640'), 2); S(c, -5 + ex, -13.8, 0.9, 0.9, F('#342640'), 2); S(c, 5 + ex, -13.8, 0.9, 0.9, F('#342640'), 2);
+  if (e.state === 'windup' || e.state === 'roar') { R(c, -1.5 + ex, -13.8, 3, 1.5, F('#7a1830')); R(c, -1.5 + ex, -13.8, 3, 0.5, F('#ffffff')); }
+  // toque
+  S(c, 0, -20.8, 4.4, 1.7, F('#e4e0f0'), 5, { edge: true });
+  S(c, -3, -24.4, 3, 3, F('#f4f2fa'), 2, { edge: true }); S(c, 3, -24.4, 3, 3, F('#f4f2fa'), 2, { edge: true }); S(c, 0, -25.6, 3.6, 3.2, F('#ffffff'), 2, { edge: true });
+  R(c, -2, -23, 0.5, 2, F('#c8c4dc')); R(c, 1.6, -23, 0.5, 2.5, F('#c8c4dc'));
+  if (gold) { S(c, 0, -23.6, 1.5, 1.8, F('#ffd84a'), 1.6, { edge: true }); R(c, -0.5, -24.5, 0.5, 0.5, '#fff8d0'); }
+  // mannaia
+  const kx = r > 0 ? 7.5 : -8.5, raise = (e.state === 'windup' && e.attack === 'knives') ? -6 : 0;
+  S(c, kx, -11.5 + raise, 0.8, 2.2, F('#8a4a30'), 4, { edge: true });
+  S(c, kx + r, -16.6 + raise, 2.2, 3.6, F('#b8c0d8'), 5, { edge: true }); R(c, kx + r * 2.6 - 0.25, -19.6 + raise, 0.5, 6, F('#ffffff')); S(c, kx + r * 0.6, -19 + raise, 0.6, 0.6, F('#5a6080'), 2, { flat: true });
+  S(c, kx, -10.6 + raise, 1.6, 1.5, F('#f1c27d'), 2, { edge: true });
+  if (e.state === 'charge') hdDash(c, 0, -16, e.dirx, 4);
+}
+
+// ---------- Oggetti ----------
+function hdItem(c, type, x, y) {
+  switch (type) {
+    case 'soy':
+      S(c, x, y - 5, 3.4, 4.4, '#6e3428', 3); R(c, x - 2, y - 8, 0.5, 6, '#d08a4a'); S(c, x, y - 10, 1.8, 1.2, '#6e3428', 3);
+      S(c, x, y - 11.6, 2.4, 1.1, '#d0402e', 4, { edge: true }); S(c, x, y - 5, 2.6, 2.2, '#f4ecd8', 4, { edge: true }); R(c, x - 1, y - 5.5, 2, 0.5, '#6d2038'); R(c, x - 0.5, y - 5, 1, 1.5, '#6d2038');
+      return true;
+    case 'tuna':
+      S(c, x, y - 5, 6.4, 4.2, '#cc3a38', 2.8, { stripe: { col: '#f4aca0', step: 3, w: 0.7, slope: 1, off: 0 } }); R(c, x - 4, y - 8, 2.5, 0.5, '#ffb0a0');
+      return true;
+    case 'ginger':
+      S(c, x - 1.5, y - 3.5, 3, 2.6, '#f2b0c2', 2); S(c, x + 1.8, y - 4, 3, 2.8, '#f8c4d2', 2, { edge: true }); S(c, x, y - 5.4, 2.4, 2, '#fbd8e0', 2, { edge: true }); R(c, x - 1, y - 5.5, 2, 0.5, '#e890a8');
+      return true;
+    case 'wasabi':
+      S(c, x, y - 3.5, 4.4, 3.2, '#56a83c', 2); S(c, x, y - 5.6, 3, 2.2, '#72cc4e', 2, { edge: true }); S(c, x + 0.3, y - 7.4, 1.6, 1.4, '#8ce060', 2, { edge: true }); R(c, x - 2, y - 6, 0.5, 0.5, '#e0ffc8'); R(c, x + 1.5, y - 3, 0.5, 0.5, '#3c8a2e');
+      return true;
+    case 'pistol':
+      S(c, x - 3, y - 3.5, 1.5, 2.8, '#a96338', 3, { edge: true }); S(c, x - 1, y - 10, 2.4, 2, '#6e3428', 2.6, { edge: true }); R(c, x - 2.5, y - 11, 0.5, 1.5, '#ffb868'); S(c, x - 1, y - 12.4, 1.2, 0.8, '#d0402e', 3);
+      S(c, x - 0.5, y - 6.5, 4.8, 1.8, '#8894b4', 5, { edge: true }); S(c, x + 4.6, y - 6.5, 1, 2.1, '#8894b4', 4, { edge: true }); R(c, x - 4, y - 7.5, 7, 0.5, '#dce6f0');
+      return true;
+  }
+  return false; // razzo, cuore, chicco e sesamo restano com'erano
+}
+const HF = e => col => (e.flash > 0 ? '#fefefe' : col);
+// --- Chi esiste solo in Survivors, ridisegnato con la stessa mano di Rice Power 3.0 ----------------
+function hdMaki(c, o, ex) {
+  const anim = o.anim || 0;
+  S(c, 0, -5.8, 6.3, 6.2, '#2c5244', 4.6);
+  R(c, -5, -2.5, 10, 0.5, '#4a7a64');
+  S(c, 0, -11, 5.6, 2.3, '#f5ecde', 2.6, { edge: true });
+  hdGrains(c, [[-4, -11], [3, -11.5], [2.5, -10, 1]], '#d2c4d0');
+  S(c, -0.3, -11.8, 2.5, 1.4, '#f8854a', 2.6, { edge: true }); S(c, -2.6, -11.3, 1.3, 1, '#4aaa3c', 2.2); S(c, 2.4, -11.4, 1, 0.9, '#4aaa3c', 2.2);
+  if (o.dead) { hdCross(c, -3.8, -7.5, '#f5ecde'); hdCross(c, 1.8, -7.5, '#f5ecde'); }
+  else if (o.hurt) { for (const sx of [-3.8, 1.3]) { R(c, sx, -6.5, 2.5, 1, '#f5ecde'); } }
+  else {
+    const j = o.dash ? 0 : Math.sin(anim * 13) * 0.6;
+    for (const sx of [-2.7, 2.7]) { S(c, sx + ex * 0.7, -6.3, 2.2, 2.4, '#fffaf0', 2.2, { edge: true }); R(c, sx + ex * 1.2 - 0.8 + j, -7, 1.5, 2, '#2a1838'); R(c, sx + ex * 1.2 - 0.8 + j, -7, 0.5, 0.5, '#ffffff'); }
+  }
+  if (o.hurt || o.dead) S(c, ex * 0.6, -2.6, 1.2, 1.1, '#c0392b', 2);
+  else { R(c, -1.5 + ex, -3, 3, 0.5, '#f5ecde'); R(c, -1 + ex, -2.5, 2, 0.5, '#7a1830'); }
+  if (!o.dead && !o.hurt) { R(c, -5.5 + ex, -4, 1.5, 1, '#f6a3a6'); R(c, 4 + ex, -4, 1.5, 1, '#f6a3a6'); }
+  if (!o.dead && Math.sin(anim * 2.2) > 0.3) { S(c, 7, -10.5, 0.9, 1.3, '#8fd3ff', 2); R(c, 7, -12, 0.5, 1, '#8fd3ff'); }
+}
+function hdTempura(c, o, ex) {
+  const anim = o.anim || 0;
+  // coda di gambero
+  S(c, 3.6, -13.6, 1.8, 2.8, '#e8506a', 2.2);
+  S(c, 6.4, -16, 2, 1.5, '#f8788a', 2, { edge: true }); S(c, 3, -17, 1.4, 1.8, '#f8788a', 2, { edge: true });
+  // pastella croccante: corpo e bitorzoli
+  S(c, 0, -6.6, 6.6, 6.4, '#eab24a', 2.8);
+  for (const b of [[-5.6, -10.4, 2], [-1.5, -12.3, 2.2], [2.6, -11.6, 2], [-6.6, -5.4, 1.8], [6.4, -6.6, 1.9], [-4.4, -1.6, 2], [4.2, -1.8, 2.1], [0, -0.9, 2]]) S(c, b[0], b[1], b[2], b[2] * 0.85, '#eab24a', 2);
+  for (const b of [[-3.6, -11, 1.5], [1.6, -10.4, 1.2], [-4.6, -5, 0.9], [4.4, -3.6, 1]]) S(c, b[0], b[1], b[2], b[2] * 0.75, '#f8d070', 2);
+  for (const p of [[-2, -2.5], [2.5, -12], [5, -9], [-5.5, -8], [0.5, -1.5]]) R(c, p[0], p[1], 1, 0.5, '#b8762a');
+  if (o.dead) { hdCross(c, -3.6, -9.5); hdCross(c, 1.6, -9.5); }
+  else if (o.hurt) { R(c, -4, -8.5, 3, 1, '#2a1838'); R(c, 1, -8.5, 3, 1, '#2a1838'); }
+  else {
+    for (const sx of [-2.5, 2.5]) {
+      S(c, sx + ex * 0.7, -8.3, 2, 2.7, '#fffaf0', 2.2, { edge: true });
+      const up = (Math.sin(anim * 17) > 0) === (sx < 0) ? 0 : 0.8;
+      R(c, sx + ex * 1.2 - 0.8, -9.2 + up, 1.5, 2, '#2a1838'); R(c, sx + ex * 1.2 - 0.8, -9.2 + up, 0.5, 0.5, '#ffffff');
+    }
+    R(c, -4.5, -11.8, 3, 0.5, '#7a3a1e'); R(c, 1.5, -11.8, 3, 0.5, '#7a3a1e');
+  }
+  const open = o.hurt || o.dead || Math.sin(anim * 9) > 0.5 ? 1.5 : 1;
+  S(c, ex * 0.8, -3.8, 1.8, open, '#7a1830', 2, { flat: true }); R(c, ex * 0.8 - 1, -3.8 - open, 2, 0.5, '#ffffff');
+}
+function hdMaitre(c, e, F) {
+  const f = e.facing >= 0 ? 1 : -1, walk = e.moving ? Math.sin(e.anim * 9) : 0;
+  for (const [lx, l] of [[-4, Math.max(0, walk * 2)], [4, Math.max(0, -walk * 2)]]) { S(c, lx, -5 + l / 2, 2.6, 5 - l / 2, F('#2e2848'), 4); S(c, lx + f, -1 + l * 0.4, 3.6, 1.4, F('#1c1428'), 3, { edge: true }); }
+  // braccio dietro
+  S(c, -f * 11, -18, 2.6, 6.5, F('#2e2848'), 3, { edge: true }); S(c, -f * 11, -11.2, 2, 1.9, F('#f1c27d'), 2, { edge: true });
+  // frac: corpo, code, camicia, papillon
+  S(c, 0, -18, 10.6, 9.6, F('#362e58'), 2.8, { edge: true });
+  for (const d of [-1, 1]) S(c, d * 6, -10, 3, 3.6, F('#2e2848'), 2, { edge: true });
+  S(c, f, -19.5, 4.2, 7.6, F('#f8f4ee'), 3, { edge: true });
+  for (const d of [-1, 1]) for (let i = 0; i < 5; i++) R(c, f + d * (4.6 - i * 0.6) - 0.5, -26 + i * 2.2, 1.5, 2.2, F('#504678'));
+  for (const py of [-21, -18, -15]) S(c, f, py, 0.7, 0.7, F('#362e58'), 2);
+  S(c, f - 2.6, -26, 2.4, 1.8, F('#e8404a'), 2.4, { edge: true }); S(c, f + 2.6, -26, 2.4, 1.8, F('#e8404a'), 2.4, { edge: true }); S(c, f, -26, 1.2, 1.3, F('#a02c32'), 2);
+  S(c, -6, -22, 1.6, 1.4, F('#ffd84a'), 2, { edge: true });
+  // testa
+  S(c, 0, -33, 7, 6.6, F('#f1c27d'), 2.6, { edge: true });
+  for (const d of [-1, 1]) S(c, d * 7.2, -32, 1.3, 1.8, F('#f1c27d'), 2);
+  S(c, 0, -38.2, 7, 2.6, F('#3a2c48'), 2.6, { edge: true }); S(c, -f * 6.2, -35, 1.6, 3, F('#3a2c48'), 2);
+  R(c, f * 1 - 3, -39.5, 5, 0.5, F('#7a6a98'));
+  const ex = f * 1.2;
+  for (let i = 0; i < 5; i++) { R(c, -5 + ex + i * 0.8, -36.4 + i * 0.45, 1.2, 0.8, F('#2a1838')); R(c, 4 + ex - i * 0.8, -36.4 + i * 0.45, 1.2, 0.8, F('#2a1838')); }
+  for (const sx of [-2.8, 2.8]) { S(c, sx + ex, -33.4, 1.7, 1.4, F('#fffaf0'), 2.4, { edge: true }); R(c, sx + ex + f * 0.4 - 0.5, -34, 1, 1.5, F('#2a1838')); }
+  S(c, ex, -31, 1.4, 1.6, F('#e8a868'), 2);
+  S(c, -3 + ex, -29, 3, 1.1, F('#3a2c48'), 2); S(c, 3 + ex, -29, 3, 1.1, F('#3a2c48'), 2); S(c, -6 + ex, -30, 1, 1.1, F('#3a2c48'), 2); S(c, 6 + ex, -30, 1, 1.1, F('#3a2c48'), 2);
+  R(c, -1.5 + ex, -28, 3, 1, F('#7a1830'));
+  // la vena della furia
+  if (Math.sin(e.anim * 7) > -0.3) { R(c, -f * 4 - 0.5, -40, 1, 3, F('#ff4050')); R(c, -f * 4 - 1.5, -39, 3, 1, F('#ff4050')); }
+  // braccio davanti con il tovagliolo
+  const ay = -20 + (walk * 0.8);
+  S(c, f * 11.5, ay, 2.6, 5.5, F('#362e58'), 3, { edge: true });
+  S(c, f * 14.5, ay + 4, 4, 1.8, F('#362e58'), 3, { edge: true });
+  S(c, f * 14.5, ay + 7.5, 3, 3.4, F('#f8f4ee'), 4, { edge: true }); R(c, f * 14.5 - 2, ay + 8.5, 4, 1, F('#e8404a'));
+  S(c, f * 18, ay + 4, 1.8, 1.7, F('#f1c27d'), 2, { edge: true });
+}
+function hdBlade(c, e, F) {   // coltello animato
+  const hop = Math.abs(Math.sin(e.anim * 10));
+  S(c, 0, -2.6 - hop, 1.4, 2.8, F('#a4683a'), 4); R(c, -1, -3.5 - hop, 0.5, 2, F('#e0b488'));
+  S(c, 0, -5.8 - hop, 3, 1, F('#6a6c88'), 4, { edge: true });
+  S(c, 0, -11 - hop, 2.2, 4.8, F('#c4cce0'), 3.4, { edge: true }); S(c, 0.6, -15 - hop, 1.2, 1.6, F('#c4cce0'), 2);
+  R(c, -1.4, -14 - hop, 0.5, 7, F('#ffffff'));
+  const f = e.facing >= 0 ? 0.4 : -0.4;
+  for (const sx of [-1, 1]) R(c, sx + f - 0.5, -11 - hop, 1, 1.5, F('#2a1838'));
+  R(c, -1.5 + f, -12 - hop, 1.5, 0.5, F('#a02c32')); R(c, 0.3 + f, -12 - hop, 1.5, 0.5, F('#a02c32'));
+  R(c, -1 + f, -8.5 - hop, 2, 0.5, F('#7a1830'));
+}
+function hdPlate(c, e, F) {   // piatto volante
+  const tilt = Math.sin(e.anim * 10) * 0.5;
+  S(c, 0, -3.6, 6.6, 3.2 + tilt, F('#e4e0f4'), 2);
+  S(c, 0, -4.4, 4.6, 2.1 + tilt * 0.5, F('#fffaf4'), 2, { edge: true });
+  for (const sx of [-5, 4]) R(c, sx, -4, 1.5, 0.5, F('#e8404a'));
+  R(c, -1, -6.8 - tilt, 2, 0.5, F('#e8404a'));
+  const f = e.facing >= 0 ? 0.5 : -0.5;
+  for (const sx of [-1.8, 1.8]) R(c, sx + f - 0.5, -5, 1, 1.5, F('#2a1838'));
+  R(c, -1 + f, -3, 2, 0.5, F('#7a1830'));
+}
+// I mini-boss che non nascono da un personaggio di Rice Power: stessi volumi, stessi occhi lucidi
+function hdPigeonKing(c, e, F) {
+  const f = e.facing >= 0 ? 1 : -1, flap = Math.sin(e.anim * 18);
+  for (const lx of [-2.6, 1.6]) { R(c, lx - 0.25, -3, 0.8, 2.6, F('#e8789a')); R(c, lx - 1.2, -0.8, 3, 0.8, F('#e8789a')); }
+  for (let i = 0; i < 3; i++) S(c, -f * (8 + i * 1.6), -7.4 + i * 0.5, 2.6, 1.4, F('#5c5a74'), 2, { edge: true });
+  S(c, -f, -7.4, 8, 5.4, F('#9290a8'), 2.3, { edge: true }); S(c, f * 1.5, -6, 4.6, 3.6, F('#bab6cc'), 2.2);
+  S(c, f * 4.6, -12, 2.8, 3.6, F('#4aa066'), 2.4, { edge: true }); S(c, f * 4.6, -10.2, 2.8, 1.1, F('#9a62c0'), 2.4);
+  S(c, f * 5.4, -15.8, 3.4, 3.1, F('#8a88a0'), 2.2, { edge: true });
+  R(c, f > 0 ? 8.2 : -11.2, -16, 3, 1.4, F('#ff9a30')); R(c, f > 0 ? 8.2 : -9.8, -14.6, 1.6, 0.6, F('#d9801e'));
+  hdEye(c, f * 6.2 - 0.9, -17.2, 1.8, 2, f, F('#e8303f'), e.flash <= 0); R(c, f * 6.2 - 1.4, -18, 2.8, 0.6, F('#2a1838'));
+  const wy = flap > 0 ? -12.5 - flap * 2 : -7;
+  S(c, -f * 2.5, wy, 5.6, 2.8, F('#72708c'), 2, { edge: true }); R(c, -f * 2.5 - 3.5, wy - 0.5, 7, 0.6, F('#a8a4bc'));
+  S(c, f * 5, -20.4, 3, 1.2, F('#ffc832'), 4, { edge: true });
+  for (const d of [-2.2, 0, 2.2]) S(c, f * 5 + d, -22.2, 0.8, 1.4, F('#ffc832'), 1.6, { edge: true });
+  R(c, f * 5 - 0.5, -20.8, 1, 1, F('#e8303f'));
+}
+function hdRatKing(c, e, F) {
+  const f = e.facing >= 0 ? 1 : -1, w = Math.sin(e.anim * 12);
+  for (let i = 0; i < 9; i++) S(c, -f * (8 + i * 1.3), -5 + Math.sin(e.anim * 6 + i * 0.7) * 1.3, 1.1 - i * 0.05, 0.8, F('#f2a8bc'), 2);
+  S(c, -f * 4.5, -2 + Math.max(0, w), 1.6, 2, F('#c890a0'), 3, { edge: true }); S(c, f * 2, -2 + Math.max(0, -w), 1.6, 2, F('#c890a0'), 3, { edge: true });
+  S(c, -f * 2, -7.6, 8.4, 5.6, F('#8c8aa0'), 2.3, { edge: true }); S(c, -f * 1.5, -4.6, 5.6, 2.2, F('#c4c0d0'), 2);
+  for (const d of [-2.8, 2.8]) { S(c, f * 5 + d, -15.6, 2.2, 2.3, F('#8c8aa0'), 2, { edge: true }); S(c, f * 5 + d, -15.4, 1.1, 1.2, F('#f2a8bc'), 2); }
+  S(c, f * 5, -11, 4.4, 3.8, F('#8c8aa0'), 2.3, { edge: true });
+  S(c, f * 8.8, -9.6, 2.4, 1.8, F('#aaa6bc'), 2, { edge: true }); S(c, f * 11, -9.8, 1, 0.9, F('#f2a8bc'), 2);
+  hdEye(c, f * 6 - 0.9, -12.8, 1.8, 2, f, F('#e8303f'), e.flash <= 0); R(c, f * 6 - 1.4, -13.6, 2.8, 0.6, F('#2a1838'));
+  R(c, f * 8.6 - 0.5, -8, 1, 1.8, F('#ffffff')); R(c, f > 0 ? 8 : -12, -8.6, 4, 0.4, F('#e8e8f4'));
+  S(c, f * 4.4, -18, 3, 1.2, F('#ffc832'), 4, { edge: true });
+  for (const d of [-2.2, 0, 2.2]) S(c, f * 4.4 + d, -19.8, 0.8, 1.4, F('#ffc832'), 1.6, { edge: true });
+  R(c, f * 4.4 - 0.5, -18.4, 1, 1, F('#e8303f'));
+}
+function hdCleaver(c, e, F) {
+  const hop = Math.abs(Math.sin(e.anim * 9)) * 1.5;
+  S(c, -0.5, -4 - hop, 2, 4.4, F('#a4683a'), 3.6, { edge: true }); R(c, -1.5, -7 - hop, 0.6, 5, F('#e0b488'));
+  for (const py of [-6, -3]) S(c, -0.5, py - hop, 0.6, 0.6, F('#d8d8ec'), 2);
+  S(c, -0.5, -15 - hop, 7, 7, F('#c4cce0'), 6, { edge: true }); R(c, -6, -20 - hop, 0.8, 9, F('#ffffff')); R(c, -5.5, -9.4 - hop, 10, 0.8, F('#8a8eac'));
+  S(c, 3.6, -19.6 - hop, 1.3, 1.3, F('#4a4e6c'), 2, { flat: true });
+  const ex = e.facing >= 0 ? 0.7 : -0.7;
+  for (const sx of [-3, 2]) { S(c, sx + ex, -15.6 - hop, 1.7, 1.8, F('#fffaf0'), 2.2, { edge: true }); R(c, sx + ex - 0.5, -16 - hop, 1.2, 1.7, F('#2a1838')); }
+  for (let i = 0; i < 4; i++) { R(c, -4.8 + ex + i * 0.8, -19 - hop + i * 0.4, 1.1, 0.8, F('#a02c32')); R(c, 3.2 + ex - i * 0.8, -19 - hop + i * 0.4, 1.1, 0.8, F('#a02c32')); }
+  R(c, -3 + ex, -12 - hop, 5, 1.4, F('#7a1830')); R(c, -2.5 + ex, -12 - hop, 1, 0.8, F('#ffffff')); R(c, 0.5 + ex, -12 - hop, 1, 0.8, F('#ffffff'));
+}
+function hdScarecrowBoss(c, e, F) {
+  const sway = Math.sin(e.anim * 6) * 0.8;
+  S(c, 0, -3.5, 1.1, 4, F('#8a5a30'), 4, { edge: true });
+  S(c, sway * 0.5, -10, 8.6, 1.1, F('#a4683a'), 4, { edge: true });
+  for (const d of [-1, 1]) for (let i = 0; i < 3; i++) R(c, d * (8 + i * 0.5) + sway * 0.5 - 0.3, -10.5 + i * 0.9, 1.8, 0.6, F('#e8c860'));
+  S(c, sway * 0.5, -8.4, 4.8, 4.2, F('#c0432e'), 3.4, { edge: true });
+  for (const p of [[-3, -10], [1.5, -7], [-1.5, -6]]) R(c, p[0] + sway * 0.5, p[1], 1.6, 1.4, F('#7a2a2a'));
+  R(c, -3 + sway * 0.5, -5, 6, 0.8, F('#e8c860'));
+  S(c, sway, -15.6, 4, 3.6, F('#f0dcae'), 2.4, { edge: true });
+  for (const sx of [-1.8, 1.8]) S(c, sx + sway, -16.2, 1.1, 1.2, F('#ff4040'), 2);
+  R(c, -2.4 + sway, -13.8, 4.8, 0.5, F('#4a2030')); for (let i = -2; i <= 2; i++) R(c, i * 1.1 + sway - 0.2, -14.3, 0.5, 1.4, F('#4a2030'));
+  S(c, sway, -18.8, 6.8, 1.2, F('#e9d49a'), 3, { edge: true }); S(c, sway, -20.8, 3.8, 2.2, F('#e9d49a'), 2.8, { edge: true }); R(c, -3.5 + sway, -19.8, 7, 0.8, F('#a02c32'));
+}
+function hdGolem(c, e, F) {
+  const w = e.moving ? Math.sin(e.anim * 9) : 0, glowC = Math.sin(e.anim * 5) > 0 ? '#ff9a30' : '#ff6a18';
+  for (const [lx, l] of [[-4, Math.max(0, w)], [4, Math.max(0, -w)]]) S(c, lx, -2.2 - l, 2.8, 2.4, F('#4a3c48'), 3, { edge: true });
+  S(c, 0, -9, 7.6, 6.6, F('#5a4a56'), 2.6, { edge: true });
+  for (const [x, y, ww, h] of [[-4, -8, 3, 0.8], [-1.6, -7.2, 0.8, 3], [2, -6, 3.4, 0.8], [3, -11, 0.8, 3], [-5, -11.5, 2.4, 0.8]]) R(c, x, y, ww, h, F(glowC));
+  S(c, 0, -15, 4.6, 3.4, F('#6a5864'), 2.8, { edge: true });
+  for (const sx of [-2, 2]) S(c, sx, -15, 1.2, 1.1, F('#ffd84a'), 2);
+  R(c, -2, -12.8, 4, 0.8, F(glowC));
+  for (const d of [-1, 1]) { S(c, d * 8.6, -9 + d * w, 2.4, 3.4, F('#5a4a56'), 2.4, { edge: true }); S(c, d * 9, -5 + d * w, 2.8, 2.4, F('#4a3c48'), 2.4, { edge: true }); }
+  S(c, -1, -18.4, 1.3, 2, F('#ff7a1a'), 2); S(c, 1.8, -18, 0.9, 1.4, F('#ffd84a'), 2);
+}
+// Un oggetto in alta risoluzione: a = contorno colorato, b = contorno bianco (per il lampeggio)
+function hdItemSprite(draw) {
+  const K = SPRK, rec = () => { FXS.begin(true); draw(FXR); FXS.rawN = 0; };
+  rec();
+  const x0 = FXS.minX, y0 = FXS.minY, W = FXS.maxX - x0 + 2, H = FXS.maxY - y0 + 2;
+  const make = col => { rec(); FXS.outlCol = col; const cv = mk(W, H, c => FXS.stamp(c, 1 - x0, 1 - y0)); FXS.outlCol = null; return cv; };
+  return { w: W / K, h: H / K, hw: W / K / 2, hh: H / K / 2, a: make(null), b: make('#ffffff') };
+}
+let SPRBASE = null, SPRBUILT = '';
+// Sprite che dipendono dalla risoluzione: qui quelli che non passano da rpSet
+function buildHdExtras() {
+  if (!ISP.sesamo) {
+    const seed = glint => mk(11, 13, c => {
+      for (let y = 0; y < 13; y++) { const w = [1, 1, 3, 3, 5, 7, 7, 9, 9, 9, 7, 5, 3][y]; R(c, (11 - w) >> 1, y, w, 1, '#3a1420'); }
+      for (let y = 2; y < 11; y++) { const w = [1, 1, 3, 5, 5, 7, 7, 7, 5, 3][y - 2]; R(c, (11 - w) >> 1, y, w, 1, y > 8 ? '#d98a1c' : '#ffcf3a'); }
+      R(c, 4, 5, 1, 3, '#fff6b0'); if (glint) { R(c, 7, 3, 1, 1, '#ffffff'); R(c, 6, 4, 3, 1, '#ffffff'); R(c, 7, 5, 1, 1, '#ffffff'); }
+    });
+    ISP.sesamo = { w: 11, h: 13, hw: 5, hh: 6, a: seed(false), b: seed(true), glowW: ISP.tuna.glowG, glowG: ISP.tuna.glowG };
+  }
+  if (!SPRBASE) SPRBASE = { tuna: ISP.tuna, ally: SPR.ally };
+  if (SPRK < 2) { ISP.tuna = SPRBASE.tuna; SPR.ally = SPRBASE.ally; return; }
+  const t = hdItemSprite(c => hdItem(c, 'tuna', 0, 0)); t.glowW = SPRBASE.tuna.glowW; t.glowG = SPRBASE.tuna.glowG; ISP.tuna = t;
+  SPR.ally = ['tamago', 'maki', 'gamberetto'].map(kind => {      // i sushi prigionieri di Rice Power
+    const K = SPRK, fr = [], rec = f => { FXS.begin(true); FXR.scale(0.8, 0.8); hdSushi(FXR, kind, 0, -f); FXS.rawN = 0; };
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let f = 0; f < 2; f++) { rec(f * 1.5); x0 = Math.min(x0, FXS.minX); y0 = Math.min(y0, FXS.minY); x1 = Math.max(x1, FXS.maxX); y1 = Math.max(y1, FXS.maxY); }
+    const W = x1 - x0 + 2, H = y1 - y0 + 2;
+    for (let f = 0; f < 2; f++) { rec(f * 1.5); fr.push(mk(W, H, c => FXS.stamp(c, 1 - x0, 1 - y0))); }
+    return { w: W / K, h: H / K, hw: W / K / 2, hh: H / K / 2, fr: [fr, fr] };
+  });
+}
+// Rifà gli sprite se è cambiata la zona (luce) o la risoluzione
+function ensureSprites(zone) {
+  const k = spriteK(), key = zone + k;
+  if (key === SPRBUILT) return;
+  SPRBUILT = key; SPRK = k; SPRZONE = zone;
+  buildRpSprites(); buildMiniSprites(); buildHdExtras();
+}
 function mk(w, h, fn) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d'); x.imageSmoothingEnabled = false; fn(x);
@@ -2276,7 +3102,7 @@ function itemSprite(w, h, draw) {
   return { w: w + 2, h: h + 2, hw: (w + 2) >> 1, hh: (h + 2) >> 1, a: outlineOf(base, '#0b0b14'), b: outlineOf(base, '#ffffff') };
 }
 function drawSet(c, set, dir, f, x, y, white) {
-  c.drawImage(white ? set.wh[dir][f] : set.fr[dir][f], Math.round(x - set.w / 2), Math.round(y - set.h + 1));
+  c.drawImage(white ? set.wh[dir][f] : set.fr[dir][f], Math.round(x - set.w / 2), Math.round(y - set.h + 1), set.w, set.h);
 }
 
 const SPR = {};      // sprite dei nemici
@@ -2947,6 +3773,7 @@ function drawGiri(c, x, y, o) {
   c.save();
   c.translate(x, y - hop);
   if (o.dash) { c.translate(0, -5); c.scale(1 + 0.35 * Math.abs(f.x), 1 + 0.35 * Math.abs(f.y)); c.translate(0, 5); }
+  if (hdOn(c)) { hdGiri(c, o, f, Math.round(f.x), f.y < -0.3 ? -1 : 0); c.restore(); return; }
   const sup = !!o.supreme, rice = sup ? '#ffe88a' : '#f7f3e8', grain = sup ? '#e0b020' : '#dcd6c6';
   if (o.white) { c.globalAlpha = 1; }
   fillR(c, -5, -8, 10, 7, rice); fillR(c, -6, -7, 12, 5, rice);
@@ -2978,6 +3805,12 @@ function drawOnigiri(c, x, y, anim, talk, o) {
   c.translate(0, bob);
   if (o.dash) { c.translate(0, -3); c.scale(1 + 0.3 * Math.abs(flip), 1.12); c.translate(0, 3); }
   c.scale(flip, 1);
+  if (hdOn(c)) {
+    hdOnigiri(c, { talking: talk, anim }, 0);
+    if (o.dead || o.hurt) { R(c, -4.5, -10, 3, 3, '#f2eee4'); R(c, 1.5, -10, 3, 3, '#f2eee4'); }
+    if (o.dead) { hdCross(c, -4, -9.5); hdCross(c, 2, -9.5); } else if (o.hurt) { R(c, -4.5, -8.5, 3, 1, '#2a1838'); R(c, 1.5, -8.5, 3, 1, '#2a1838'); }
+    c.restore(); return;
+  }
   for (let r = 0; r < 12; r++) { const hw = Math.round(2 + r * 0.55); R(c, -hw, -14 + r, hw * 2, 1, r < 1 ? '#ffffff' : '#f7f3e8'); }
   R(c, -7, -3, 14, 3, '#1a2a1a'); R(c, -6, -3, 12, 1, '#3f6a3f');
   R(c, -4, -9, 3, 1, '#ffffff'); R(c, 1, -9, 3, 1, '#ffffff'); R(c, -4, -8, 2, 1, '#e8e8f0');
@@ -3002,6 +3835,7 @@ function drawMaki(c, x, y, o) {
   c.translate(x + (o.moving ? 0 : tremble), y - hop);
   if (o.dash) { c.translate(0, -5); c.scale(1.3, 1.3); c.translate(0, 5); }
   const ex = o.fx !== undefined ? Math.round(o.fx) : 0, ey = o.fy !== undefined && o.fy < -0.3 ? -1 : 0;
+  if (hdOn(c)) { hdMaki(c, o, ex); c.restore(); return; }
   // corpo: rotolo di nori con bordo riso in alto e ripieno
   fillR(c, -6, -11, 12, 11, '#1a2a1a'); fillR(c, -5, -12, 10, 13, '#1a2a1a');
   fillR(c, -5, -11, 10, 1, '#3f6a3f');
@@ -3032,6 +3866,7 @@ function drawTempura(c, x, y, o) {
   c.translate(x + (o.moving ? 0 : jit), y - hop);
   if (o.dash) { c.translate(0, -4); c.scale(1.25, 1.2); c.translate(0, 4); }
   const ex = o.fx !== undefined ? Math.round(o.fx) : 0, ey = o.fy !== undefined && o.fy < -0.3 ? -1 : 0;
+  if (hdOn(c)) { hdTempura(c, o, ex); c.restore(); return; }
   // coda di gambero che spunta in alto
   fillR(c, 2, -15, 3, 3, '#e8506a'); fillR(c, 4, -17, 3, 3, '#e8506a'); fillR(c, 6, -16, 2, 2, '#f28ba0'); fillR(c, 3, -14, 1, 1, '#f28ba0');
   // corpo in pastella croccante, bitorzoluto
@@ -4476,6 +5311,7 @@ function fireSoia(w) {
     const a = base + (i - (n - 1) / 2) * 0.15 + (Math.random() - 0.5) * 0.04;
     spawnProj(PK_SOY, true, pl.x, pl.y - 3, Math.cos(a) * s.speed, Math.sin(a) * s.speed, 3, s.dmg, s.pierce, s.dur, w.slot);
   }
+  pl.aimA = base; pl.aimAt = G.t;
   Sound.sfx('shoot');
 }
 function fireFiume(w) { // evoluzione: raffica continua a ventaglio
@@ -4485,6 +5321,7 @@ function fireFiume(w) { // evoluzione: raffica continua a ventaglio
     const sp = s.speed * (0.9 + Math.random() * 0.25);
     spawnProj(PK_SOY, true, pl.x, pl.y - 3, Math.cos(a) * sp, Math.sin(a) * sp, 3, s.dmg, s.pierce, s.dur, w.slot);
   }
+  pl.aimA = base; pl.aimAt = G.t;
   Sound.sfx('shoot');
 }
 // Colpo di frusta: rettangolo orientato (u lungo la direzione, v di lato)
@@ -5023,7 +5860,7 @@ function moveE(e, mx, my, sp, dt) { e.x += mx * sp * dt; e.y += my * sp * dt; }
 
 function hurtEnemy(e, dmg, slot, kx, ky, quiet) {
   if (!e.alive) return false;
-  const d = Math.max(1, Math.round(dmg * (0.92 + Math.random() * 0.16)));
+  const d = Math.max(1, Math.round(dmg * (e.boss && e.st === 4 && e.opened ? OPEN_DMG : 1) * (0.92 + Math.random() * 0.16)));
   if (slot >= 0 && run) run.wdmg[slot] += Math.min(d, e.hp);
   e.hp -= d; e.flash = 0.08;
   if (kx || ky) { const l = Math.hypot(kx, ky) || 1, kb = 75 * e.kbRes; e.kx = kx / l * kb; e.ky = ky / l * kb; e.kb = 0.12; }
@@ -5186,7 +6023,7 @@ function updateAllies(dt) {
 }
 function drawAlly(c, a, ox, oy) {
   const set = SPR.ally[a.kind], f = Math.floor(a.anim * 7) & 1;
-  c.drawImage(set.fr[a.fx > 0 ? 0 : 1][f], snap(a.x - ox) - set.hw, snap(a.y - oy) - set.hh - 1);
+  c.drawImage(set.fr[a.fx > 0 ? 0 : 1][f], snap(a.x - ox) - set.hw, snap(a.y - oy) - set.hh - 1, set.w, set.h);
 }
 function spawnCage() {
   spawnRingPos(150 + Math.random() * 40, _sp);
@@ -5421,6 +6258,7 @@ function aiMini(e, dt, d, ux, uy) {
   }
 }
 function fireBossPlate(e, a, sp) { spawnProj(e.def.bpk || PK_PLATE, false, e.x, e.y - 4, Math.cos(a) * sp, Math.sin(a) * sp, 4.5, 8, 0, 5, 0); }
+const OPEN_T = [1.5, 1.3, 1.1], OPEN_DMG = 1.4;
 function aiBoss(e, dt, d, ux, uy) {
   const frac = e.hp / e.maxhp, ph = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
   if (ph > e.phase) {
@@ -5430,6 +6268,8 @@ function aiBoss(e, dt, d, ux, uy) {
     if (ph === 3) summonRing(e.x, e.y, 8, e.def.summon || 'cameriere', 40);
   }
   e.cd -= dt;
+  if (e.st !== 4) e.opened = false;
+  else if (!e.opened) { e.opened = true; e.stT = Math.max(e.stT, OPEN_T[e.phase - 1]); }
   switch (e.st) {
     case 1: // preparazione dell'attacco (si vede dal bagliore)
       e.stT -= dt; if (e.stT > CHARGE_LOCK || e.atk !== 1) { e.dx = ux; e.dy = uy; }
@@ -5536,11 +6376,26 @@ function separateEnemies(dt) {
     }
   }
 }
+function teleDot(c, x, y, r) { // pallino lampeggiante col bordo scuro, come in Rice Power
+  R(c, x - r, y - r, r * 2 + 1, r * 2 + 1, '#2a0a12'); R(c, x - r + 1, y - r + 1, r * 2 - 1, r * 2 - 1, Math.floor(G.t * 10) & 1 ? '#ff5a4a' : '#ffe066');
+}
+// Dove sta per passare chi carica: i pallini seguono la mira, che si fissa un attimo prima dello scatto
+function telegraph(c, e, x, y) {
+  const b = e.def.beh;
+  if (!(b === 'charger' || (b === 'mini' && e.def.pat[e.atk % e.def.pat.length].k === 'charge') || (e.boss && e.atk === 1))) return;
+  for (let t = e.r + 9; t < e.r + 78; t += 11) teleDot(c, Math.round(x + e.dx * t), Math.round(y + e.foot - 3 + e.dy * t), 2);
+}
 function drawEnemy(c, e, ox, oy) {
   const set = e.spr, nf = set.fr[0].length, f = nf === 2 ? Math.floor(e.anim * (e.fly ? 12 : 6)) & 1 : Math.floor(e.anim * (e.fly ? 12 : 8)) % nf;
   const x = snap(e.x - ox), y = snap(e.y - oy);
   const bob = (e.fly ? Math.round(Math.sin(e.anim * 6) * 1.5) - 7 : 0) - Math.round(e.alt);
-  c.drawImage(e.flash > 0 ? set.wh[e.face][f] : set.fr[e.face][f], x - set.hw, y - set.hh + bob);
+  const img = e.flash > 0 ? set.wh[e.face][f] : set.fr[e.face][f];
+  let sx = 1, sy = 1;
+  if (e.flash > 0) { const k = Math.min(1, e.flash / 0.08) * (e.boss ? 0.07 : e.mini ? 0.1 : 0.18); sx = 1 + k; sy = 1 - k; }
+  else if (e.st === 1 && (e.def.beh === 'charger' || e.def.beh === 'mini' || e.boss)) { const k = 0.06 + 0.05 * Math.sin(G.t * 22); sx = 1 + k; sy = 1 - k; }
+  if (e.st === 1) telegraph(c, e, x, y);
+  if (sx === 1) c.drawImage(img, x - set.hw, y - set.hh + bob, set.w, set.h);
+  else { const w = set.w * sx, h = set.h * sy; c.drawImage(img, x - set.hw * sx, y - set.hh + bob + set.h - h, w, h); }
   const b = e.def.beh, top = y - set.hh + bob;
   if (e.mini && e.hp < e.maxhp) {   // barra della vita dei mini-boss
     R(c, x - 11, top - 6, 22, 4, '#0b0b14'); R(c, x - 10, top - 5, 20, 2, '#3a1010'); R(c, x - 10, top - 5, Math.round(20 * Math.max(0, e.hp / e.maxhp)), 2, '#ff8a3a');
@@ -5549,6 +6404,10 @@ function drawEnemy(c, e, ox, oy) {
     const wy = top - (e.mini ? 15 : 9);
     drawTextAt(c, '!', x - 1, wy + 1, '#000000', 1);
     drawTextAt(c, '!', x - 2, wy, Math.floor(G.t * 16) & 1 ? '#ff4040' : '#ffe066', 1);
+  }
+  if (e.boss && e.st === 4 && e.opened) { // ha appena attaccato: è il momento di colpirlo
+    drawTextShadow(c, 'SCOPERTO!', x, top - 11, Math.floor(G.t * 8) & 1 ? '#ffe066' : '#ffffff', '#3a1420', 1, 'center');
+    for (let k = 0; k < 3; k++) { const a = G.t * 7 + k * 2.1; fillR(c, Math.round(x + Math.cos(a) * 12), Math.round(top + 2 + Math.sin(a) * 3), 2, 2, '#ffd84a'); }
   }
   if (e.conf > 0) { // stelline verdi
     for (let k = 0; k < 3; k++) { const a = G.t * 6 + k * 2.1; fillS(c, e.x - ox + Math.cos(a) * 6, e.y - oy - set.hh - 3 + Math.sin(a) * 2, 2, 2, k & 1 ? '#9ef29e' : '#3fbf3f'); }
@@ -5618,7 +6477,12 @@ function onBossDeath(e) {
   Music.stop(); Sound.sfx('evolve');
   G.banner = { text: 'BOSS SCONFITTO!', sub: 'RACCOGLI IL CHICCO DEL RISO SUPREMO', t: 3.5 };
 }
+const SESAME_AT = [0.18, 0.45, 0.72];
 function updateSpawner(dt) {
+  if (run.sesIdx < SESAME_AT.length && run.t >= CFG.stageDuration * SESAME_AT[run.sesIdx] && !run.bossStarted) {
+    const a = Math.random() * TAU;
+    if (addPickup('sesamo', pl.x + Math.cos(a) * 250, pl.y + Math.sin(a) * 200)) { run.sesIdx++; toast("UN SEME D'ORO! SEGUI LA FRECCIA", 2.6); }
+  }
   const st = run.st, sc = run.sc, t = run.t;
   if (run.bossStarted) return;
   if (t >= CFG.stageDuration) { startBossFight(); return; }
@@ -5695,7 +6559,7 @@ function addPickup(type, x, y) {
     let bt = -1;
     for (let i = 0; i < PUP.length; i++) {
       const q = PUP[i];
-      if (q.type === 'chest' || q.type === 'chicco' || q.type === 'cage') continue;
+      if (q.type === 'chest' || q.type === 'chicco' || q.type === 'cage' || q.type === 'sesamo') continue;
       if (q.t > bt) { bt = q.t; free = i; }
     }
     if (free < 0) return null;
@@ -5715,6 +6579,14 @@ function bombAll() {
   for (let i = 0; i < PR.length; i++) if (!PR[i].fr) PR[i].alive = false;
 }
 function collectPickup(p) {
+  if (p.type === 'sesamo') {
+    run.sesame++; run.coins += 25;
+    const i = STAGES.indexOf(run.st);
+    if (run.sesame > Save.d.sesami[i]) { Save.d.sesami[i] = run.sesame; Save.save(); }
+    toast("SEME D'ORO " + run.sesame + '/' + SESAME_AT.length + '!  +25 MONETE', 2.6);
+    burst(p.x, p.y, 22, ['#ffd84a', '#fff6b0', '#ffffff'], 90, 0.8, 2, -20); Sound.sfx('evolve');
+    return;
+  }
   switch (p.type) {
     case 'coin': run.coins += p.vx; Sound.sfx('coin'); break;
     case 'tuna': healPlayer(Math.max(30, pl.maxhp * 0.4)); Sound.sfx('heal'); addFloatPlayer('+VITA'); burst(pl.x, pl.y - 6, 14, ['#e74c3c', '#f5b7b1', '#ffffff'], 50, 0.7, 2, -40); toast('TONNO XL!'); break;
@@ -5737,7 +6609,7 @@ function updatePickups(dt) {
     p.t += dt;
     const dx = pl.x - p.x, dy = pl.y - p.y, d = Math.sqrt(dx * dx + dy * dy) || 0.001;
     // i drop comuni ormai lontanissimi sono persi: liberano il posto per quelli nuovi
-    if (d > 620 && p.type !== 'chest' && p.type !== 'chicco' && p.type !== 'cage') { p.alive = false; continue; }
+    if (d > 620 && p.type !== 'chest' && p.type !== 'chicco' && p.type !== 'cage' && p.type !== 'sesamo') { p.alive = false; continue; }
     if (p.type === 'coin' && d < CFG.magnetBase * P.mag && !pl.dead) { p.x += dx / d * 150 * dt; p.y += dy / d * 150 * dt; }
     if (p.type === 'chicco' && d < 60) { p.x += dx / d * 40 * dt; p.y += dy / d * 40 * dt; }
     if (!pl.dead && d < (p.type === 'chest' || p.type === 'chicco' || p.type === 'cage' ? 13 : 11)) { p.alive = false; collectPickup(p); if (G.state !== 'PLAYING') return; }
@@ -5753,7 +6625,7 @@ function drawPickups(c, ox, oy) {
     const sp = g.tier === 0 ? GEMSP.w[0] : g.tier === 1 ? GEMSP.g[0] : GEMSP.r[(t8 + i) % 3];
     const img = (g.tier > 0 && ((t4 + i) & 3) === 0) ? sp.b : sp.a;
     if (g.v >= 60) c.drawImage(img, snap(x) - sp.w, snap(y) - sp.h, sp.w * 2, sp.h * 2);
-    else c.drawImage(img, snap(x) - sp.hw, snap(y) - sp.hh);
+    else c.drawImage(img, snap(x) - sp.hw, snap(y) - sp.hh, sp.w, sp.h);
   }
   // pickup speciali (lampeggiano, sono sempre ben visibili)
   for (let i = 0; i < PUP.length; i++) {
@@ -5767,7 +6639,7 @@ function drawPickups(c, ox, oy) {
       c.drawImage(gl, x - gl.hw, y + 1 - gl.hh);
       c.globalAlpha = 1;
     }
-    c.drawImage(((Math.floor(p.t * 4) & 1) === 0 || coin) ? sp.b : sp.a, x - sp.hw, y - sp.hh + bob);
+    c.drawImage(((Math.floor(p.t * 4) & 1) === 0 || coin) ? sp.b : sp.a, x - sp.hw, y - sp.hh + bob, sp.w, sp.h);
   }
 }
 
@@ -5825,26 +6697,98 @@ function uiProcess() {
 function uiFocusSound() { if (UI.focus !== UI.lastFocus) { if (UI.lastFocus >= 0) Sound.sfx('click'); UI.lastFocus = UI.focus; } }
 function uiReset() { UI.focus = 0; UI.lastFocus = -1; }
 const BEVEL = {};
+// Cielo di notte di Rice Power: stelle, luna e un disco volante di passaggio
+function nightSky(c, t) {
+  c.fillStyle = '#0a0a24'; c.fillRect(0, 0, VW, 80);
+  c.fillStyle = '#12103a'; c.fillRect(0, 80, VW, 50);
+  c.fillStyle = '#1e1444'; c.fillRect(0, 130, VW, VH - 130);
+  for (let i = 0; i < 70; i++) {
+    const sx = (hash2(i, 7) * VW) | 0, sy = (hash2(i, 13) * 120) | 0;
+    c.fillStyle = Math.sin(t * 3 + i) > 0.3 ? '#ffffff' : '#7777aa'; c.fillRect(sx, sy, 1, 1);
+  }
+  blob(c, 340, 58, 11, 11, '#f4f0d0'); blob(c, 335, 54, 3, 3, '#dcd8b8'); blob(c, 344, 62, 2, 2, '#dcd8b8');
+}
+function skyUfo(c, t, y) {
+  const ux = ((t * 22) % (VW + 80)) - 40, uy = y + Math.sin(t * 2) * 3;
+  blob(c, ux, uy, 9, 2, '#8a8a9a'); blob(c, ux, uy - 2, 4, 2, '#6fd0e8'); c.fillStyle = Math.floor(t * 6) % 2 ? '#ff4fd8' : '#3fbf3f'; c.fillRect(Math.round(ux) - 5, Math.round(uy) + 1, 2, 1); c.fillRect(Math.round(ux) + 3, Math.round(uy) + 1, 2, 1);
+}
+// Palazzi e strada della città: disegnati una volta sola
+let SKYLINE = null;
+function skyline() {
+  return SKYLINE || (SKYLINE = mk(VW, VH, c => {
+    for (let i = 0; i < 26; i++) {
+      const bw = 14 + ((hash2(i, 3) * 18) | 0), bh = 36 + ((hash2(i, 5) * 60) | 0), bx = i * 15 - 6, by = VH - 60 - bh;
+      c.fillStyle = '#14102a'; c.fillRect(bx, by, bw, bh);
+      for (let wy = by + 4; wy < VH - 64; wy += 6) for (let wx = bx + 3; wx < bx + bw - 3; wx += 5) if (hash2(wx, wy) > 0.6) { c.fillStyle = '#ffd86b'; c.fillRect(wx, wy, 2, 3); }
+    }
+    c.fillStyle = '#2a2a36'; c.fillRect(0, VH - 60, VW, 60); c.fillStyle = '#8e8e9c'; c.fillRect(0, VH - 60, VW, 6);
+    c.fillStyle = '#c9b24a'; for (let x = 0; x < VW; x += 24) c.fillRect(x, VH - 28, 12, 2);
+  }));
+}
+// Il ristorante Karaguashi, lo stesso di Rice Power (x0 = spostamento orizzontale)
+function kgHouse(c, t, x0) {
+  c.save(); c.translate(x0 || 0, 0);
+  c.fillStyle = '#5a2a2a'; c.fillRect(140, VH - 112, 104, 52);
+  c.fillStyle = '#3e1c1c'; c.fillRect(140, VH - 112, 104, 3);
+  c.fillStyle = '#ffd86b'; c.fillRect(150, VH - 86, 16, 14); c.fillRect(218, VH - 86, 16, 14);
+  c.fillStyle = '#7a4a28'; c.fillRect(157, VH - 86, 1, 14); c.fillRect(225, VH - 86, 1, 14);
+  c.fillStyle = '#3b2a1a'; c.fillRect(182, VH - 84, 20, 24); c.fillStyle = '#ffd86b'; c.fillRect(185, VH - 78, 6, 6); c.fillRect(193, VH - 78, 6, 6);
+  c.fillStyle = '#2b4a9a'; c.fillRect(180, VH - 86, 24, 6); c.fillStyle = '#f0f0f0'; c.fillRect(184, VH - 85, 3, 3); c.fillRect(197, VH - 85, 3, 3);
+  c.fillStyle = '#b01818'; c.fillRect(146, VH - 106, 92, 14);
+  drawText(c, 'KARAGUASHI', 192, VH - 103, Math.sin(t * 6) > -0.6 ? '#ffe066' : '#aa8833', 1, 'center');
+  blob(c, 144, VH - 98, 3, 4, '#e03030'); blob(c, 240, VH - 98, 3, 4, '#e03030');
+  c.restore();
+}
+// Logo di famiglia: gradiente oro-rosso riga per riga, contorno scuro e ombra, con riflesso che passa
+const LOGOS = {};
+function logoOf(text) {
+  if (LOGOS[text]) return LOGOS[text];
+  const w = textWidth(text, 3) + 8, h = 29;
+  const cv = () => { const k = document.createElement('canvas'); k.width = w; k.height = h; return k; };
+  const tint = (src, col) => { const v = cv(), k = v.getContext('2d'); k.drawImage(src, 0, 0); k.globalCompositeOperation = 'source-atop'; k.fillStyle = col; k.fillRect(0, 0, w, h); return v; };
+  const white = cv(); drawText(white.getContext('2d'), text, 3, 3, '#ffffff', 3);
+  const grad = cv(), gc = grad.getContext('2d'); gc.drawImage(white, 0, 0);
+  gc.globalCompositeOperation = 'source-atop';
+  const cols = ['#fffbe0', '#ffee88', '#ffd84a', '#ffb62e', '#ff8c28', '#ee5a24', '#c8321e'];
+  for (let r = 0; r < 7; r++) { gc.fillStyle = cols[r]; gc.fillRect(0, 3 + r * 3, w, 3); gc.fillStyle = 'rgba(255,255,255,0.35)'; gc.fillRect(0, 3 + r * 3, w, 1); }
+  const dark = tint(white, '#2a0a1e'), red = tint(white, '#8b1424');
+  const out = cv(), oc = out.getContext('2d');
+  oc.drawImage(red, 3, 4); oc.drawImage(red, 2, 3);
+  for (let dy = -1; dy <= 2; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) oc.drawImage(dark, dx, dy);
+  oc.drawImage(grad, 0, 0);
+  return (LOGOS[text] = { out, white, w, h });
+}
+function drawLogo(c, text, cx, y, t, phase) {
+  const L = logoOf(text), lx = Math.round(cx - L.w / 2);
+  c.drawImage(L.out, lx, y);
+  const sw = Math.floor(((t * 110 + phase) % 620) - 20);
+  if (sw > 0 && sw < L.w - 8) { c.globalAlpha = 0.8; c.drawImage(L.white, sw, 0, 4, L.h, lx + sw, y, 4, L.h); c.globalAlpha = 0.4; c.drawImage(L.white, sw + 4, 0, 3, L.h, lx + sw + 4, y, 3, L.h); c.globalAlpha = 1; }
+}
+// I riquadri dell'interfaccia: fondo e cornici di Rice Power al posto dei blu di prima
+const UIFILL = { '#22223a': 'rgba(10,8,24,0.80)', '#1c1c34': 'rgba(10,8,24,0.80)', '#22223c': 'rgba(12,10,26,0.92)', '#14142a': 'rgba(12,10,26,0.92)',
+  '#3a3a68': 'rgba(70,22,22,0.92)', '#34345e': 'rgba(70,22,22,0.92)' };
+const UILINE = { '#5a5a80': '#5a5680', '#4a4a70': '#5a5680', '#3a3a60': '#5a5680', '#6a6a90': '#b8b8d0' };
 function panel(c, x, y, w, h, fill, border) {
+  fill = UIFILL[fill] || fill; border = UILINE[border] || border;
   c.fillStyle = fill; c.fillRect(x + 1, y, w - 2, h); c.fillRect(x, y + 1, w, h - 2);
   c.fillStyle = border; c.fillRect(x + 1, y, w - 2, 1); c.fillRect(x, y + 1, 1, h - 2);
-  c.fillStyle = BEVEL[border] || (BEVEL[border] = border.charAt(0) === '#' && border.length === 7 ? mixHex(border, '#100c1a', 0.55) : border);
+  c.fillStyle = border === '#5a5680' ? '#26223e' : BEVEL[border] || (BEVEL[border] = border.charAt(0) === '#' && border.length === 7 ? mixHex(border, '#100c1a', 0.4) : border);
   c.fillRect(x + 1, y + h - 1, w - 2, 1); c.fillRect(x + w - 1, y + 1, 1, h - 2);
 }
 function button(c, id, x, y, w, h, label, opt) {
-  const i = uiItem(id, x, y, w, h, opt), foc = UI.focus === i, en = !opt || opt.en !== false, s = (opt && opt.s) || 1;
-  panel(c, x, y, w, h, foc ? '#3a3a68' : '#22223a', foc ? '#ffd84a' : '#5a5a80');
-  if (foc) { c.fillStyle = '#ffd84a'; c.fillRect(x + 1, y + 1, w - 2, 1); }
-  drawText(c, label, x + w / 2, y + Math.round((h - 7 * s) / 2), !en ? '#6a6a80' : foc ? '#ffffff' : '#c8c8e0', s, 'center');
+  const i = uiItem(id, x, y, w, h, opt), sel = UI.focus === i, en = !opt || opt.en !== false, s = (opt && opt.s) || 1;
+  const hot = sel && Math.sin(G.t * 6) > -0.3;
+  c.fillStyle = sel ? 'rgba(70,22,22,0.92)' : 'rgba(10,8,24,0.80)'; c.fillRect(x + 1, y, w - 2, h); c.fillRect(x, y + 1, w, h - 2);
+  c.fillStyle = hot ? '#ffe066' : sel ? '#ffb347' : '#b8b8d0';
+  c.fillRect(x + 1, y, w - 2, 1); c.fillRect(x + 1, y + h - 1, w - 2, 1); c.fillRect(x, y + 1, 1, h - 2); c.fillRect(x + w - 1, y + 1, 1, h - 2);
+  drawText(c, label, x + w / 2, y + Math.floor((h - 7 * s) / 2), !en ? '#6a6a80' : sel ? '#ffffff' : '#d8d8e8', s, 'center');
   return i;
 }
 const _sw = { c: null };
 function dimScreen(c, a) { c.fillStyle = 'rgba(5,5,16,' + a + ')'; c.fillRect(0, 0, VW, VH); }
-function bgMenu(c, hue) {
-  const g = c.createLinearGradient(0, 0, 0, VH);
-  g.addColorStop(0, '#141432'); g.addColorStop(1, '#2a1830');
-  c.fillStyle = g; c.fillRect(0, 0, VW, VH);
-  for (let i = 0; i < 40; i++) { const x = (hash2(i, 5) * VW + G.t * (4 + (i % 5))) % VW, y = (hash2(5, i) * VH + G.t * (10 + (i % 7) * 3)) % VH; fillR(c, x, y, 1, 2, i % 3 ? '#4a4a7a' : '#ffd84a'); }
+function bgMenu(c) {
+  nightSky(c, G.t); skyUfo(c, G.t, 20); c.drawImage(skyline(), 0, 0);
+  c.fillStyle = 'rgba(8,6,22,0.62)'; c.fillRect(0, 0, VW, VH);
 }
 const hintTap = () => Touch.enabled ? 'TOCCA' : 'INVIO';
 
@@ -5858,11 +6802,12 @@ function pauseGame() { if (G.state === 'PLAYING' && !run.over) { setState('PAUSE
 
 function startRun(si, ci) {
   clearPools(); obsCacheReset();
+  ensureSprites(ZONES[si]);
   const st = STAGES[si];
   run = {
     stage: si, char: ci, st, t: 0, sc: CFG.stageDuration / 900, kills: 0, coins: 0, xp: 0, level: 1, need: CFG.xpNeed(1), pendingLv: 0,
     weapons: [], passives: [], banished: {}, rer: Save.up('rer'), ban: Save.up('ban'), wdmg: [0, 0, 0, 0, 0, 0, 0, 0],
-    acc: st.spawns.map(() => 0), evIdx: 0, miniIdx: 0, cageIdx: 0, boss: null, bossStarted: false, bossDead: false, over: false, won: false, deadT: 0,
+    acc: st.spawns.map(() => 0), evIdx: 0, miniIdx: 0, cageIdx: 0, sesIdx: 0, sesame: 0, boss: null, bossStarted: false, bossDead: false, over: false, won: false, deadT: 0,
     magnetAll: false, nAlive: 0, dmgMul: 1, refill: 0, earned: 0, chests: 0, bonus: 0,
   };
   P = newP();
@@ -6085,54 +7030,35 @@ function screenChest(c, dt) {
 // ---------------------------------------------------------------------------
 let TITLEBG = null;
 function buildTitleBg() {
-  TITLEBG = mk(VW, VH, c => {
-    const g = c.createLinearGradient(0, 0, 0, VH);
-    g.addColorStop(0, '#0a0a22'); g.addColorStop(0.62, '#2a1a3a'); g.addColorStop(1, '#4a2a3c');
-    c.fillStyle = g; c.fillRect(0, 0, VW, VH);
-    for (let i = 0; i < 70; i++) R(c, (hash2(i, 1) * VW) | 0, (hash2(2, i) * 110) | 0, 1, 1, i % 4 ? '#8a8ab8' : '#ffffff');
-    blob(c, 318, 40, 17, 17, '#f6f2e6'); blob(c, 312, 36, 4, 4, '#dcd6c6'); blob(c, 322, 46, 3, 3, '#dcd6c6');
-    let x = -4;
-    while (x < VW) {
-      const w = 16 + ((hash2(x, 3) * 22) | 0), h = 46 + ((hash2(x, 9) * 70) | 0);
-      R(c, x, 168 - h, w, h + 60, '#12121f');
-      for (let wy = 168 - h + 5; wy < 160; wy += 8) for (let wx = x + 3; wx < x + w - 3; wx += 6) if (hash2(wx, wy) > 0.62) R(c, wx, wy, 3, 4, hash2(wy, wx) > 0.5 ? '#ffd86b' : '#ff9a4b');
-      x += w + 1;
-    }
-    R(c, 0, 168, VW, 48, '#1a1624'); R(c, 0, 168, VW, 2, '#2e2640');
-    for (let i = 0; i < VW; i += 24) R(c, i, 190, 12, 2, '#4a4220');
-  });
+  TITLEBG = mk(VW, VH, c => { nightSky(c, 0); c.drawImage(skyline(), 0, 0); });
 }
-function drawBigTitle(c, y) {
-  const t1 = 'RICE POWER', t2 = 'SURVIVORS';
-  for (const o of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [1, -1], [-1, 1]]) drawText(c, t1, VW / 2 + o[0] * 2, y + o[1] * 2, '#0b0b14', 5, 'center');
-  drawText(c, t1, VW / 2 + 3, y + 3, '#7a3a10', 5, 'center');
-  drawText(c, t1, VW / 2, y, '#ffd84a', 5, 'center');
-  for (const o of [[-1, 0], [1, 0], [0, -1], [0, 1]]) drawText(c, t2, VW / 2 + o[0] * 2, y + 40 + o[1] * 2, '#0b0b14', 4, 'center');
-  drawText(c, t2, VW / 2, y + 40, '#f7f3e8', 4, 'center');
-  c.fillStyle = '#b01818'; c.fillRect(46, y + 76, 292, 13); c.fillStyle = '#7a0e0e'; c.fillRect(46, y + 87, 292, 2);
-  c.fillStyle = '#ffd84a'; c.fillRect(46, y + 76, 292, 1);
-  drawText(c, "L'ASSALTO AL RISO SUPREMO", VW / 2, y + 79, '#ffe066', 1, 'center');
-}
+// L'orda che converge sul ristorante: gli stessi nemici che si incontrano in partita
+const HORDE = [['cittadino', 30, 190], ['gatto', 62, 204], ['cameriere', 92, 188], ['piccione', 118, 205], ['cliente', 14, 208],
+  ['cliente', 354, 190], ['piccione', 322, 204], ['cameriere', 292, 188], ['gatto', 266, 205], ['cittadino', 370, 208]];
 function screenTitle(c) {
+  ensureSprites('city');
   Music.play('title');
-  c.drawImage(TITLEBG, 0, 0);
-  for (let i = 0; i < 18; i++) { const x = (hash2(i, 7) * VW), y = (G.t * (12 + i % 6 * 3) + hash2(7, i) * VH) % VH; fillR(c, x, y, 1, 2, '#f7f3e8'); }
-  // sagome dei nemici che circondano Giri
-  const names = ['cittadino', 'cameriere', 'gatto', 'cliente', 'piccione', 'cittadino', 'cameriere', 'cliente', 'gatto', 'cittadino', 'capo', 'cameriere'];
-  for (let i = 0; i < 12; i++) {
-    const a = Math.PI * (0.05 + i / 11 * 0.9), x = VW / 2 + Math.cos(a + Math.PI) * 150 * (i % 2 ? 1 : 0.85), y = 176 + Math.sin(a) * 18 + (i % 3) * 4 - 6;
-    const s = SPR.sil[names[i]], bob = Math.round(Math.sin(G.t * 3 + i) * 1.5);
-    c.drawImage(s, Math.round(x - s.width / 2), Math.round(y - s.height + bob));
-    const ex = Math.round(x - 2), ey = Math.round(y - s.height * 0.62 + bob);
-    fillR(c, ex, ey, 1, 1, '#ff3030'); fillR(c, ex + 3, ey, 1, 1, '#ff3030');
+  const t = G.t;
+  nightSky(c, t); skyUfo(c, t, 76); c.drawImage(skyline(), 0, 0); kgHouse(c, t, 0);
+  for (let i = 0; i < HORDE.length; i++) {
+    const h = HORDE[i], set = SPR[EDEF[h[0]].spr], left = h[1] < VW / 2;
+    const s = Array.isArray(set) ? set[0] : set, x = h[1] + Math.round(Math.sin(t * 1.4 + i) * 4) * (left ? 1 : -1);
+    c.globalAlpha = 0.3; blob(c, x, h[2], 7, 2, '#000000'); c.globalAlpha = 1;
+    drawSet(c, s, left ? 0 : 1, Math.floor(t * 8 + i) % s.fr[0].length, x, h[2], false);
   }
-  c.save(); c.translate(VW / 2, 178 + Math.round(Math.sin(G.t * 3) * 2)); c.scale(3, 3);
-  drawGiri(c, 0, 0, { fx: 0, fy: 1, anim: G.t, moving: false });
+  const hop = Math.abs(Math.sin(t * 5)) * 6;
+  c.globalAlpha = 0.3; blob(c, VW / 2, VH - 24, 16 - hop / 2, 4, '#000000'); c.globalAlpha = 1;
+  c.save(); c.translate(VW / 2, VH - 25 - Math.round(hop)); c.scale(2.5, 2.5);
+  drawGiri(c, 0, 0, { fx: Math.sin(t) > 0 ? 0.9 : -0.9, fy: 0.2, anim: t, moving: true, noShadow: true, hasGun: true, recoil: 0 });
   c.restore();
-  drawBigTitle(c, 14);
-  if (Math.floor(G.t * 2) % 2 === 0) drawTextShadow(c, (Touch.enabled ? 'TOCCA LO SCHERMO' : 'PREMI INVIO O CLICCA') + ' PER INIZIARE', VW / 2, 124, '#ffffff', '#000000', 1, 'center');
-  drawText(c, 'UN GIOCO DELLA SAGA DI RICE POWER', VW / 2, 206, '#8a8ab0', 1, 'center');
-  drawText(c, 'V' + VERSION, VW - 3, 206, '#5a5a80', 1, 'right');
+  const dy = Math.round(Math.sin(t * 2) * 1.5);
+  drawLogo(c, 'RICE POWER', VW / 2, 6 + dy, t, 0);
+  drawLogo(c, 'SURVIVORS', VW / 2, 35 + dy, t, 480);
+  c.fillStyle = 'rgba(10,8,24,0.66)'; c.fillRect(70, 67, VW - 140, 28);
+  drawTextShadow(c, "L'ASSALTO AL RISO SUPREMO", VW / 2, 70, '#ffd84a', '#3a1420', 1, 'center');
+  if (Math.floor(t * 2) % 2 === 0) drawTextShadow(c, (Touch.enabled ? 'TOCCA LO SCHERMO' : 'PREMI INVIO O CLICCA') + ' PER INIZIARE', VW / 2, 84, '#ffffff', '#000000', 1, 'center');
+  drawText(c, 'UN GIOCO DELLA SAGA DI RICE POWER', 4, VH - 10, '#8a8ab0', 1);
+  drawText(c, 'V' + VERSION, VW - 4, VH - 10, '#66668a', 1, 'right');
   if (Input.pressed.confirm || Pointer.tapped) { Sound.sfx('confirm'); setState('MENU'); }
 }
 
@@ -6153,24 +7079,19 @@ function drawStoryScene(c, n) {
   c.drawImage(TITLEBG, 0, 0);
   c.save(); c.translate(0, -STORY_UP);       // la scena sta nella parte alta: sotto c'è il riquadro del testo
   c.drawImage(TITLEBG, 0, 0);
-  if (n === 0) { // il Karaguashi di notte
-    c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(0, 0, VW, VH + STORY_UP);
-    R(c, 70, 56, 180, 112, '#3a2a3a'); R(c, 70, 56, 180, 8, '#5a3a4a'); R(c, 76, 46, 168, 12, '#7a1010');
-    drawText(c, 'KARAGUASHI', 160, 49, '#ffe066', 1, 'center');
-    for (let i = 0; i < 4; i++) { R(c, 82 + i * 42, 84, 30, 36, '#0a0a14'); R(c, 84 + i * 42, 86, 26, 32, '#ffb347'); }
-    c.drawImage(SPR.sil.maitre, 130, 70, SPR.sil.maitre.width * 1.4, SPR.sil.maitre.height * 1.4);
-    R(c, 146, 90, 3, 2, '#ff3030'); R(c, 156, 90, 3, 2, '#ff3030');
-    c.fillStyle = '#4a2a1a'; c.fillRect(160 - 22, 138, 12, 30);
-    for (let i = 0; i < 9; i++) { // l'aroma si diffonde
-      const t = (G.t * 0.6 + i * 0.11) % 1, x = 250 + t * 130, y = 100 + Math.sin(t * 9 + i) * 10 - t * 20;
+  if (n === 0) { // il Karaguashi di notte, con l'aroma che si diffonde
+    kgHouse(c, G.t, -30); c.save(); c.translate(0, VH - 60);
+    for (let i = 0; i < 9; i++) {
+      const t = (G.t * 0.6 + i * 0.11) % 1, x = 208 + t * 140, y = -22 + Math.sin(t * 9 + i) * 10 - t * 30;
       c.globalAlpha = 1 - t; blob(c, x, y, 5 + t * 8, 3 + t * 5, i % 2 ? '#9ef29e' : '#ffd84a'); c.globalAlpha = 1;
     }
+    c.restore();
+    c.save(); c.translate(230, VH - 40); c.scale(2, 2); drawSet(c, Array.isArray(SPR[EDEF.maitre.spr]) ? SPR[EDEF.maitre.spr][0] : SPR[EDEF.maitre.spr], 1, 0, 0, 0, false); c.restore();
   } else if (n === 1) { // la folla insegue Giri
     const names = ['cittadino', 'cameriere', 'gatto', 'cliente', 'cittadino', 'cameriere', 'piccione', 'cliente'];
     for (let i = 0; i < 8; i++) {
-      const s = SPR.sil[names[i]], x = 230 + i * 18 + Math.sin(G.t * 6 + i) * 3, y = 176 - (i % 3) * 7 + Math.abs(Math.sin(G.t * 8 + i)) * -3;
-      c.drawImage(s, Math.round(x - s.width / 2), Math.round(y - s.height));
-      fillR(c, x - 2, y - s.height * 0.62, 1, 1, '#ff3030'); fillR(c, x + 1, y - s.height * 0.62, 1, 1, '#ff3030');
+      const sp = SPR[EDEF[names[i]].spr], set = Array.isArray(sp) ? sp[0] : sp, x = 230 + i * 18 + Math.sin(G.t * 6 + i) * 3, y = 176 - (i % 3) * 7 + Math.abs(Math.sin(G.t * 8 + i)) * -3;
+      drawSet(c, set, 1, Math.floor(G.t * 8 + i) % set.fr[0].length, Math.round(x), Math.round(y), false);
     }
     c.save(); c.translate(120, 178); c.scale(3, 3); drawGiri(c, 0, 0, { fx: -1, fy: 0, anim: G.t, moving: true, sweat: true }); c.restore();
     drawTextShadow(c, 'AIUTO!', 120, 128, '#ffffff', '#000000', 1, 'center');
@@ -6268,8 +7189,9 @@ function screenMenu(c) {
     panel(c, x, y, 68, 38, foc ? '#34345e' : '#1c1c34', sel ? '#ffd84a' : foc ? '#ffffff' : '#4a4a70');
     drawText(c, 'STAGE ' + (i + 1), x + 34, y + 4, ok ? '#7ee57e' : '#6a6a88', 1, 'center');
     wrapText(s.name, 11).slice(0, 2).forEach((l, k) => drawText(c, l, x + 34, y + 14 + k * 9, ok ? '#ffffff' : '#7a7a98', 1, 'center'));
+    if (ok) for (let k = 0; k < 3; k++) { const gx = x + 4 + k * 5; R(c, gx, y + 30, 4, 6, '#3a1420'); R(c, gx + 1, y + 31, 2, 4, k < d.sesami[i] ? '#ffd84a' : '#4a4a62'); }
     if (!ok) c.drawImage(ICON.lock, x + 53, y + 21, 12, 12);
-    else if (d.best[i] > 0) drawText(c, fmtTime(d.best[i]), x + 34, y + 29, '#ffd84a', 1, 'center');
+    else if (d.best[i] > 0) drawText(c, fmtTime(d.best[i]), x + 64, y + 29, '#ffd84a', 1, 'right');
   }
   button(c, 'play', 14, 156, 116, 26, 'GIOCA', { s: 2 });
   button(c, 'shop', 134, 156, 82, 26, 'DISPENSA');
@@ -6356,6 +7278,7 @@ function screenOptions(c) {
   drawText(c, 'OPZIONI', VW / 2, 10, '#ffd84a', 2, 'center');
   const rows = [
     { id: 'music', label: 'MUSICA', type: 'slider', v: () => Opt.music },
+    { id: 'calm', label: 'MUSICA CALMA', type: 'toggle', v: () => Opt.calm },
     { id: 'sfx', label: 'EFFETTI SONORI', type: 'slider', v: () => Opt.sfx },
     { id: 'dash', label: 'SCHIVATA (DASH)', type: 'toggle', v: () => Opt.dash },
     { id: 'numbers', label: 'NUMERI DEL DANNO', type: 'toggle', v: () => Opt.numbers },
@@ -6363,17 +7286,17 @@ function screenOptions(c) {
     { id: 'smooth', label: 'MOVIMENTO FLUIDO', type: 'toggle', v: () => Opt.smooth },
   ];
   rows.forEach((r, i) => {
-    const y = 30 + i * 22, idx = uiItem(r.id, 40, y, 304, 20, { lr: true }), foc = UI.focus === idx;
-    panel(c, 40, y, 304, 20, foc ? '#34345e' : '#1c1c34', foc ? '#ffd84a' : '#4a4a70');
-    drawText(c, r.label, 48, y + 6, '#ffffff', 1);
+    const y = 28 + i * 19, idx = uiItem(r.id, 40, y, 304, 18, { lr: true }), foc = UI.focus === idx;
+    panel(c, 40, y, 304, 18, foc ? '#34345e' : '#1c1c34', foc ? '#ffd84a' : '#4a4a70');
+    drawText(c, r.label, 48, y + 5, '#ffffff', 1);
     if (r.type === 'slider') {
-      c.fillStyle = '#0b0b18'; c.fillRect(200, y + 6, 100, 8);
-      c.fillStyle = '#ffd84a'; c.fillRect(200, y + 6, r.v() * 10, 8);
-      for (let k = 1; k < 10; k++) { c.fillStyle = '#22223a'; c.fillRect(200 + k * 10, y + 6, 1, 8); }
-      drawText(c, String(r.v()), 330, y + 6, '#c8c8e0', 1, 'center');
+      c.fillStyle = '#0b0b18'; c.fillRect(200, y + 5, 100, 8);
+      c.fillStyle = '#ffd84a'; c.fillRect(200, y + 5, r.v() * 10, 8);
+      for (let k = 1; k < 10; k++) { c.fillStyle = '#22223a'; c.fillRect(200 + k * 10, y + 5, 1, 8); }
+      drawText(c, String(r.v()), 330, y + 5, '#c8c8e0', 1, 'center');
     } else {
-      panel(c, 256, y + 4, 44, 12, r.v() ? '#1e5a2a' : '#5a1e1e', r.v() ? '#7ee57e' : '#ff8a8a');
-      drawText(c, r.v() ? 'SÌ' : 'NO', 278, y + 7, '#ffffff', 1, 'center');
+      panel(c, 256, y + 3, 44, 12, r.v() ? '#1e5a2a' : '#5a1e1e', r.v() ? '#7ee57e' : '#ff8a8a');
+      drawText(c, r.v() ? 'SÌ' : 'NO', 278, y + 6, '#ffffff', 1, 'center');
     }
   });
   const rs = G.resetArm > 0;
@@ -6555,16 +7478,16 @@ function drawHud(c, overlay) {
   const bs = run.boss;
   if (bs && bs.alive && bs.boss) {
     const w = 148, x = 118, fw = Math.round(w * Math.max(0, bs.hp / bs.maxhp));
-    R(c, x - 1, 31, w + 2, 9, '#0b0b14'); R(c, x, 32, w, 7, '#3a1010'); R(c, x, 32, fw, 7, '#e8303f'); R(c, x, 32, fw, 2, '#ff8a8a');
+    R(c, x - 2, 30, w + 4, 11, '#100c1a'); R(c, x - 1, 31, w + 2, 9, '#5a5680'); R(c, x, 32, w, 7, '#2a0c10'); R(c, x, 32, fw, 7, '#e8303f'); R(c, x, 32, fw, 2, '#ff8a8a');
     R(c, x + Math.round(w / 3), 32, 1, 7, '#0b0b14'); R(c, x + Math.round(w * 2 / 3), 32, 1, 7, '#0b0b14');
-    drawTextShadow(c, bs.name, x + w / 2, 42, '#ffffff', '#000000', 1, 'center');
+    drawTextShadow(c, bs.name, x + w / 2, 45, '#ffb0b8', '#2a0a12', 1, 'center');
   }
   // indicatore della schivata (solo se attiva nelle opzioni)
   if (Opt.dash) { const k = 1 - clamp(pl.dashCd / CFG.dashCd, 0, 1); R(c, 3, VH - 8, 40, 4, '#0b0b18'); R(c, 4, VH - 7, Math.round(38 * k), 2, k >= 1 ? '#8fd3ff' : '#4a6a8a'); }
   if (overlay) return;
   // frecce ai bordi verso boss, mini-boss, ciotole e prigionieri fuori vista
   for (let i = 0; i < E.length; i++) { const e = E[i]; if (e.alive && (e.boss || e.mini)) drawArrow(c, e.x, e.y, '#ff4040'); }
-  for (let i = 0; i < PUP.length; i++) { const p = PUP[i]; if (p.alive && (p.type === 'chest' || p.type === 'chicco' || p.type === 'cage')) drawArrow(c, p.x, p.y, '#ffd84a'); }
+  for (let i = 0; i < PUP.length; i++) { const p = PUP[i]; if (p.alive && (p.type === 'chest' || p.type === 'chicco' || p.type === 'cage' || p.type === 'sesamo')) drawArrow(c, p.x, p.y, '#ffd84a'); }
   // banner centrale, su una fascia scura; i testi lunghi vanno a capo
   if (G.banner) {
     const b = G.banner, a = clamp(Math.min(b.t * 2, 1), 0, 1);
@@ -6662,6 +7585,12 @@ function drawPlayer(c, ox, oy, ghost) {
   if (pl.dead && run.deadT < 1.0) return;
   const x = snap(pl.x) - ox, y = snap(pl.y) - oy, o = _po, chId = CHARS[run.char].id;
   o.fx = pl.fx; o.fy = pl.fy; o.anim = pl.anim; o.moving = pl.moving; o.dash = pl.dashT > 0; o.hurt = pl.hurt > 0; o.dead = pl.dead; o.supreme = chId === 'supreme';
+  o.hasGun = false; o.recoil = 0;
+  if (!pl.dead && (chId === 'giri' || chId === 'supreme') && findWeapon('soia')) {
+    o.hasGun = true;
+    const since = G.t - pl.aimAt;
+    if (since >= 0 && since < 0.3) { o.fx = Math.cos(pl.aimA); o.fy = Math.sin(pl.aimA); o.recoil = since < 0.09 ? 0.12 : 0; }
+  }
   if (o.supreme && !pl.dead && !ghost) { // alone luminoso del riso dorato
     c.globalAlpha = 0.14 + 0.06 * Math.sin(G.t * 4); c.drawImage(GLOWGOLD, x - GLOWGOLD.hw, y - 1 - GLOWGOLD.hh); c.globalAlpha = 1;
   }
@@ -6672,6 +7601,11 @@ function drawPlayer(c, ox, oy, ghost) {
   else if (chId === 'maki') drawMaki(c, x, y + 7, o);
   else if (chId === 'tempura') drawTempura(c, x, y + 7, o);
   else drawGiri(c, x, y + 7, o);
+  if (o.supreme && !pl.dead && !ghost) for (let k = 0; k < 3; k++) { // saette a zig-zag intorno
+    const seed = Math.floor(G.t * 9) * 3 + k; if (hash2(seed, 3) < 0.45) continue;
+    const a = hash2(seed, 7) * TAU; let bx = x + Math.cos(a) * 9, by = y - 3 + Math.sin(a) * 9;
+    for (let n = 0; n < 4; n++) { fillR(c, Math.round(bx), Math.round(by), 1, 2, n & 1 ? '#ffffff' : '#ffe066'); bx += Math.cos(a) * 2 + (n & 1 ? 1 : -1); by += Math.sin(a) * 2; }
+  }
   c.globalAlpha = 1;
 }
 // barra della vita sotto Giri: sempre sopra a tutto, così si vede anche nella mischia
@@ -7025,9 +7959,9 @@ function frame(ts) {
 function init() {
   Save.load();
   ssCap = clamp((Opt.cap | 0) + 1, 1, 5);          // a ogni avvio si riprova un gradino più su di quello che reggeva
-  buildSprites(); buildRpSprites(); buildMiniSprites(); buildGround(); buildWorldSprites(); buildTitleBg(); buildVignettes(); initPools();
+  buildSprites(); buildGround(); buildWorldSprites(); buildTitleBg(); buildVignettes(); initPools();
   G.flash = 0; G.cards = []; G.chest = null; G.resetArm = 0; G.quitArm = 0; G.banishMode = false;
-  Touch.init(); resize();
+  Touch.init(); resize(); ensureSprites('city');
   document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'PLAYING') pauseGame(); Sound.hush(document.hidden); });
   setInterval(() => Music.update(), 50);           // la musica non dipende solo dai frame disegnati
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
