@@ -37,6 +37,8 @@ Le AI mi servono per provare, discutere e costruire.
 
 ## Licenza
 
-Codice e grafica sono con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se li riusi o li modifichi, devi citare l'autore e condividere il risultato con la stessa licenza.
+Il codice è con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se lo riusi o lo modifichi, devi citare l'autore e condividere il risultato con la stessa licenza.
+
+I personaggi, i disegni, il logo e il nome "Rice Power" sono miei e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
 
 Un progetto di [Luca Salici](https://www.lucasalici.it/).
