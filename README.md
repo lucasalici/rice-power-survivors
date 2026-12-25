@@ -6,6 +6,8 @@
 
 Un gioco di sopravvivenza nell'universo di Rice Power. Affronta ondate di nemici, attraversa cinque ambientazioni e costruisci la tua strategia combinando personaggi, armi e potenziamenti.
 
+Storia e personaggi nati con mio figlio, partendo da un'idea sviluppata su PICO-8.
+
 **[Gioca a Rice Power Survivors](https://lucasalici.github.io/rice-power-survivors/)**
 
 ## Cosa fa
@@ -39,7 +41,7 @@ Le AI mi servono per provare, discutere e costruire.
 
 Il codice è con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se lo riusi o lo modifichi, devi citare l'autore e condividere il risultato con la stessa licenza.
 
-I personaggi, la trama e la direzione artistica sono miei e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
+I personaggi, la trama e la direzione artistica sono miei e di mio figlio e restano con tutti i diritti riservati, come nel primo capitolo. Non sono coperti dalla GPL.
 
 Il gioco si ispira al genere dei "survivors-like", nato con Vampire Survivors. Codice, grafica e sviluppo sono assistiti da Claude, secondo [la filosofia](#la-filosofia) di questi progetti.
 
