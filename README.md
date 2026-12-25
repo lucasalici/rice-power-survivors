@@ -37,6 +37,6 @@ Le AI mi servono per provare, discutere e costruire.
 
 ## Licenza
 
-Tutti i diritti riservati. Il codice si può leggere su GitHub, ma codice, personaggi e grafica non si possono copiare né riutilizzare senza il mio permesso.
+Codice e grafica sono con licenza GPL-3.0 o successiva (file [LICENSE](LICENSE)). Se li riusi o li modifichi, devi citare l'autore e condividere il risultato con la stessa licenza.
 
 Un progetto di [Luca Salici](https://www.lucasalici.it/).
