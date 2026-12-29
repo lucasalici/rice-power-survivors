@@ -1,5 +1,5 @@
 // Service worker di Rice Power Survivors - cache unica per non confliggere con Rice Power
-const CACHE = 'rps-cache-v7';
+const CACHE = 'rps-cache-v8';
 const FILES = ['./', './index.html', './manifest.json', './icon-32.png', './icon-192.png', './icon-512.png', './icon-512-maskable.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
