@@ -10,6 +10,8 @@ Storia e personaggi nati con mio figlio, partendo da un'idea sviluppata su PICO-
 
 **[Gioca a Rice Power Survivors](https://lucasalici.github.io/rice-power-survivors/)**
 
+Versione 0.90
+
 ## Cosa c'è dentro
 
 - Cinque ambientazioni, dalla città alla risaia di montagna, fino all'isola del vulcano e a Karaguashi.
