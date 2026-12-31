@@ -132,7 +132,7 @@
 // ---------------------------------------------------------------------------
 // 1. CONFIG
 // ---------------------------------------------------------------------------
-const VW = 384, VH = 216, VERSION = '0.94';
+const VW = 384, VH = 216, VERSION = '0.95';
 const CFG = {
   stageDuration: 900,            // secondi (15 minuti): configurabile
   maxEnemies: 400, maxProj: 640, maxGems: 420, maxParticles: 420, maxFx: 140, maxNums: 36, maxPickups: 28,
@@ -394,7 +394,9 @@ const Sound = {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       try { this.ctx = new AC({ latencyHint: 'balanced' }); } catch (e) { this.ctx = new AC(); }   // un po' di margine in più contro i crepitii
-      this.master = this.ctx.createGain(); this.master.gain.value = 0.7; this.master.connect(this.ctx.destination);
+      this.master = this.ctx.createGain(); this.master.gain.value = 0.7;
+      const lim = this.ctx.createDynamicsCompressor(); try { lim.threshold.value = -8; lim.knee.value = 8; lim.ratio.value = 10; lim.attack.value = 0.003; lim.release.value = 0.15; } catch (e) {}
+      this.master.connect(lim); lim.connect(this.ctx.destination);
       this.sfxBus = this.ctx.createGain(); this.sfxBus.connect(this.master);
       this.musBus = this.ctx.createGain(); this.musBus.connect(this.master);
       const len = this.ctx.sampleRate;
@@ -417,7 +419,7 @@ const Sound = {
   // Oscillatore con glissando f0 -> f1 e inviluppo esponenziale
   tone(type, f0, f1, dur, vol, delay = 0) {
     if (!this.ready || this.voices >= this.maxVoices || Opt.sfx === 0) return;
-    const t = this.ctx.currentTime + delay;
+    const t = this.ctx.currentTime + delay; vol = Math.min(0.9, Math.pow(vol, 0.7) * 1.7);   // i suoni deboli salgono di più
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.type = type;
     o.frequency.setValueAtTime(Math.max(1, f0), t);
@@ -430,7 +432,7 @@ const Sound = {
   },
   noise(dur, vol, freq = 1500, q = 0.8, delay = 0) {
     if (!this.ready || this.voices >= this.maxVoices || Opt.sfx === 0) return;
-    const t = this.ctx.currentTime + delay;
+    const t = this.ctx.currentTime + delay; vol = Math.min(1.2, Math.pow(vol, 0.7) * 2.38);
     const s = this.ctx.createBufferSource(), g = this.ctx.createGain(), f = this.ctx.createBiquadFilter();
     s.buffer = this.noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
     g.gain.setValueAtTime(vol, t);
@@ -696,201 +698,102 @@ const BATTERIE = {
 const VOL_PERC = { k: 0.3, s: 0.53, r: 0.34, h: 0.2, o: 0.2, p: 0.2, c: 0.28, v: 0.22, m: 0.15, t: 0.18, b: 0.34, a: 0.25, K: 0.28, w: 0.33, q: 0.17 };
 const PAN_PERC = { h: 0.25, o: 0.25, p: -0.3, c: -0.2, m: 0.45, t: -0.45, b: -0.35, a: 0.4, w: 0.25, q: -0.5, r: 0.15 };
 
+// Suoni di ogni brano: [strumento, volume, posizione, riverbero, eco]. Note e tempi sono quelli di sempre.
+const SCALES = { minor: [0, 2, 3, 5, 7, 8, 10], major: [0, 2, 4, 5, 7, 9, 11], dorian: [0, 2, 3, 5, 7, 9, 10] };
+const BATT = {
+  rock:     { k: 'x.......x.x.....', s: '....X.......X...', h: 'x.x.x.x.x.x.x.x.' },
+  halftime: { k: 'x.....x...x.....', s: '........X.......', h: 'x.x.x.x.x.x.x.x.' },
+  dbass:    { k: 'x.x.x.x.x.x.x.x.', s: '....X.......X...', h: '..x...x...x...x.' },
+};
+const VOCI = {
+  title:      { stanza: 1.9, lead: ['ottoni', 0.10, 0.05, 0.45, 0.2], due: ['flauto', 0.09, 0.08, 0.5, 0.25], basso: ['dita', 0.15], arp: ['koto', 0.10] },
+  city:       { stanza: 1.1, lead: ['synth', 0.11, 0.05, 0.25, 0.25], due: ['flauto', 0.07], basso: ['slap', 0.08], arp: ['nylon', 0.09] },
+  risaia:     { stanza: 1.6, lead: ['synth', 0.085, 0.05, 0.35, 0.2], due: ['flauto', 0.09], basso: ['slap', 0.075], arp: ['koto', 0.10] },
+  vulcano:    { stanza: 1.6, lead: ['synth', 0.085, 0.05, 0.3, 0.2], due: ['ottoni', 0.08], basso: ['slap', 0.075], arp: ['marimba', 0.07] },
+  invasa:     { stanza: 1.5, lead: ['synth', 0.10, 0, 0.3, 0.3], due: ['ottoni', 0.075], basso: ['slap', 0.07], arp: ['campana', 0.05] },
+  karaguashi: { stanza: 1.7, lead: ['synth', 0.095, 0.05, 0.35, 0.25], due: ['flauto', 0.08], basso: ['slap', 0.072], arp: ['koto', 0.13] },
+  boss:       { stanza: 1.3, lead: ['synth', 0.10, 0, 0.3, 0.2], due: ['ottoni', 0.085], basso: ['slap', 0.065], arp: ['marimba', 0.06] },
+  chefboss:   { stanza: 1.4, lead: ['synth', 0.10, 0, 0.3, 0.2], due: ['ottoni', 0.085], basso: ['slap', 0.062], arp: ['marimba', 0.055] }
+};
 const Music = {
-  brani: {
-    // Titolo: koto e flauto, poi entra l'orchestra
+  tracks: {
     title: {
-      bpm: 98, stanza: 1.9, bat: 'cammino',
-      canali: {
-        koto:   { i: 'koto', v: 0.166, p: -0.35, r: 0.4, arp: '0.2.4.6.7.6.4.2.' },
-        archi:  { i: 'archi', v: 0.026, p: 0.1, r: 0.45, acc: 'x---------------' },
-        basso:  { i: 'dita', v: 0.14, p: 0, r: 0.08, bas: '1-----5-8---5-3-' },
-        flauto: { i: 'flauto', v: 0.103, p: 0.08, r: 0.5, mel: 1, eco: 0.25 },
-        corni:  { i: 'ottoni', v: 0.048, p: -0.2, r: 0.5, due: 1 },
-        piano:  { i: 'piano', v: 0.047, p: 0.35, r: 0.3, acc: '......x-....x---' },
-        viole:  { i: 'archi', v: 0.105, p: -0.1, r: 0.45, mel: 1, ott: 0 }
-      },
-      sez: {
-        A: { ch: ['Dm9', 'BbM7', 'Gm9', 'Asus4 A7', 'Dm9', 'BbM7', 'C', 'Dm'],
-          mel: ['D5:6 E5:2 F5:4 A5:4', 'G5:3 F5:3 E5:2 D5:8', 'Bb4:4 D5:4 F5:4 E5:2 D5:2', 'D5:6 E5:2 C#5:8', 'D5:6 E5:2 F5:4 A5:4', 'C6:3 Bb5:3 A5:2 F5:8', 'G5:4 E5:4 G5:4 C6:4', 'A5:12 r:4'] },
-        B: { ch: ['FM7', 'C/E', 'Dm7', 'Am7', 'BbM7', 'F/A', 'Gm7', 'A7'],
-          mel: ['A5:4 C6:6 Bb5:2 A5:4', 'G5:6 A5:2 G5:4 E5:4', 'F5:4 A5:6 G5:2 F5:4', 'E5:8 C5:4 E5:4', 'D5:4 F5:6 G5:2 A5:4', 'C6:6 A5:2 F5:8', 'Bb5:4 A5:4 G5:4 D5:4', 'E5:6 G5:2 C#6:8'] }
-      },
-      giro: ['A koto archi', 'A koto archi basso flauto bat', 'B koto archi basso viole corni bat', 'A koto archi basso flauto corni piano bat', 'B koto archi basso flauto viole corni bat'],
-      calma: ['A koto archi', 'A koto archi basso flauto', 'B koto archi basso viole', 'A koto piano archi']
+      bpm: 112, key: 4, scale: 'minor', drums: 'halftime', gtr: 'quarters', bass: 'roots', arp: false, harm: [4, 5, 6, 7],
+      chords: ['Em . . .', 'C . D .', 'Em . . .', 'C . B .', 'G . . .', 'D . . .', 'C . D .', 'B . . .'],
+      lead: ['B4:4 E5:4 F#5:2 G5:2 A5:4', 'G5:6 F#5:2 E5:4 D5:4', 'E5:4 B4:4 E5:2 F#5:2 G5:4', 'A5:6 G5:2 F#5:4 D#5:4',
+             'B5:6 A5:2 G5:4 D5:4', 'F#5:8 A5:4 F#5:4', 'G5:4 E5:4 F#5:4 A5:4', 'B5:12 r:4']
     },
-    // Città: basso slap, piano elettrico, batteria spezzata
     city: {
-      bpm: 112, stanza: 1.1, bat: 'citta', swing: 0.14,
-      canali: {
-        basso:  { i: 'slap', v: 0.084, p: 0, r: 0.04, bas: '1..18..1.7.85.7.|1..18..1.5.71...' },
-        piano:  { i: 'piano', v: 0.043, p: -0.3, r: 0.25, acc: '...x--..x-....x-|...x--....x---..' },
-        nylon:  { i: 'nylon', v: 0.235, p: 0.4, r: 0.2, arp: '4.6..4.7..6.4.2.' },
-        tappeto:{ i: 'tappeto', v: 0.025, p: 0, r: 0.4, acc: 'x---------------' },
-        synth:  { i: 'synth', v: 0.083, p: 0.05, r: 0.3, mel: 1, eco: 0.3 },
-        vibra:  { i: 'vibra', v: 0.086, p: 0.2, r: 0.35, mel: 1, eco: 0.2 },
-        ottoni: { i: 'ottoni', v: 0.022, p: -0.25, r: 0.25, acc: '................|..........x-.x---' }
-      },
-      sez: {
-        A: { ch: ['Am9', 'D9', 'Am9', 'D9', 'FM7', 'G6', 'Em7', 'Am9'],
-          mel: ['r:2 E5:2 G5:2 A5:4 G5:2 E5:4', 'F#5:3 E5:3 D5:2 E5:8', 'r:2 E5:2 G5:2 A5:2 C6:4 B5:2 A5:2', 'A5:3 F#5:3 E5:2 D5:4 C5:4', 'C5:4 E5:4 A5:6 G5:2', 'B5:4 A5:2 G5:2 D5:8', 'E5:3 G5:3 B5:2 D6:4 B5:4', 'A5:10 r:6'] },
-        B: { ch: ['FM7', 'Em7', 'Dm7', 'CM7', 'FM7', 'Em7', 'Dm7', 'E7'],
-          mel: ['A5:6 G5:2 E5:4 C5:4', 'G5:6 E5:2 D5:4 B4:4', 'F5:3 E5:3 D5:2 F5:4 A5:4', 'G5:8 E5:4 G5:4', 'A5:3 B5:3 C6:2 A5:4 E5:4', 'B5:3 A5:3 G5:2 E5:4 G5:4', 'F5:4 A5:4 C6:4 D6:4', 'B5:6 G#5:2 E5:8'] }
-      },
-      giro: ['A basso piano nylon bat', 'A basso piano nylon vibra bat', 'B basso piano tappeto synth ottoni bat', 'A basso piano nylon tappeto synth bat', 'B basso piano nylon tappeto vibra ottoni bat', 'A piano nylon tappeto'],
-      calma: ['A piano nylon basso', 'A basso piano nylon vibra', 'B basso piano tappeto vibra bat', 'A nylon tappeto', 'A piano tappeto basso']
+      bpm: 150, key: 9, scale: 'minor', drums: 'rock', gtr: '8ths', bass: 'octave', arp: true, harm: [8, 9, 10, 11, 12, 13, 14, 15],
+      chords: ['Am . . .', 'F . G .', 'Am . . .', 'F . E .', 'Am . . .', 'F . G .', 'Am . . .', 'F . E .',
+               'F . G .', 'Em . Am .', 'F . G .', 'E . . .', 'Dm . E .', 'Am . F .', 'Dm . G .', 'E . . .'],
+      lead: ['A4:2 C5:2 E5:3 A5:3 G5:2 E5:4', 'F5:3 E5:3 D5:2 E5:2 D5:2 B4:4', 'A4:2 C5:2 E5:3 A5:3 B5:2 C6:4', 'A5:3 G5:3 F5:2 E5:4 G#5:4',
+             'A5:2 G5:2 E5:2 A5:2 r:2 E5:2 G5:2 A5:2', 'C6:3 B5:3 A5:2 G5:4 D5:4', 'E5:2 A5:2 C6:3 B5:3 A5:2 G5:2 E5:2', 'F5:3 E5:3 D5:2 B4:4 G#4:4',
+             'A5:4 G5:2 F5:2 G5:6 D5:2', 'E5:4 B4:2 E5:2 A5:6 C6:2', 'A5:4 G5:2 F5:2 G5:4 B5:4', 'G#5:6 E5:2 B5:8',
+             'A5:3 F5:3 D5:2 G#5:3 E5:3 B4:2', 'C5:3 E5:3 A5:2 C6:4 A5:4', 'D6:3 C6:3 A5:2 B5:3 G5:3 D5:2', 'E5:4 G#5:4 B5:4 E6:4']
     },
-    // Risaia: flauto, koto e marimba all'aria aperta
     risaia: {
-      bpm: 100, stanza: 1.7, bat: 'campi',
-      canali: {
-        koto:   { i: 'koto', v: 0.189, p: -0.4, r: 0.4, arp: '0...4.6.8...6.4.|0...4.7.8.7.4...' },
-        marimba:{ i: 'marimba', v: 0.12, p: 0.4, r: 0.3, arp: '..4.6.4...4.7.4.' },
-        archi:  { i: 'archi', v: 0.028, p: 0, r: 0.45, acc: 'x---------------' },
-        basso:  { i: 'dita', v: 0.169, p: 0, r: 0.08, bas: '1-----5---1-8---' },
-        flauto: { i: 'flauto', v: 0.092, p: 0.1, r: 0.5, mel: 1, eco: 0.25 },
-        campana:{ i: 'campana', v: 0.063, p: 0.3, r: 0.5, due: 1 },
-        nylon:  { i: 'nylon', v: 0.67, p: -0.15, r: 0.35, mel: 1, ott: 0, eco: 0.2 }
-      },
-      sez: {
-        A: { ch: ['GM7', 'D/F#', 'Em7', 'Bm7', 'CM7', 'G/B', 'Am7', 'D'],
-          mel: ['D5:4 G5:4 B5:6 A5:2', 'A5:6 G5:2 F#5:4 D5:4', 'E5:4 G5:4 B5:4 D6:4', 'B5:8 A5:4 F#5:4', 'G5:6 E5:2 G5:4 A5:4', 'B5:6 D6:2 B5:4 G5:4', 'A5:4 G5:2 E5:2 C5:4 E5:4', 'D5:4 F#5:4 A5:8'] },
-        B: { ch: ['Em9', 'A7', 'DM7', 'Bm7', 'Em9', 'A7', 'CM7', 'D'],
-          mel: ['G5:6 F#5:2 E5:4 B4:4', 'C#5:4 E5:4 A5:4 G5:4', 'F#5:8 A5:4 D6:4', 'D6:3 C#6:3 B5:2 F#5:8', 'G5:3 A5:3 B5:2 E6:4 D6:4', 'C#6:6 A5:2 E5:4 G5:4', 'E5:4 G5:4 C6:4 B5:4', 'A5:8 F#5:4 D5:4'] }
-      },
-      giro: ['A koto marimba archi', 'A koto marimba archi basso flauto bat', 'B koto archi basso nylon bat', 'A koto marimba archi basso flauto campana bat', 'B koto marimba archi basso flauto nylon bat'],
-      calma: ['A koto archi', 'A koto archi basso flauto', 'B koto marimba basso nylon', 'A marimba archi', 'A koto']
+      bpm: 138, key: 7, scale: 'dorian', drums: 'rock', gtr: '8ths', bass: 'roots', arp: true, harm: [4, 5, 6, 7],
+      chords: ['Dm . . .', 'C . Bb .', 'Dm . . .', 'C . A .', 'Gm . . .', 'C . Bb .', 'Dm . C .', 'A . . .',
+               'Bb . C .', 'Dm . . .', 'Bb . C .', 'A . . .', 'Gm . A .', 'Dm . Bb .', 'Gm . A .', 'Dm . . .'],
+      lead: ['D5:3 F5:3 A5:2 D6:4 C6:4', 'Bb5:3 A5:3 G5:2 A5:2 G5:2 F5:4', 'D5:3 F5:3 A5:2 D6:3 E6:3 D6:2', 'C6:3 Bb5:3 A5:2 G5:4 E5:4',
+             'F5:2 G5:2 A5:2 Bb5:2 D6:4 C6:4', 'A5:6 G5:2 F5:4 D5:4', 'D5:2 F5:2 A5:2 D6:2 C6:4 Bb5:4', 'A5:8 r:4 G5:4',
+             'Bb5:4 D6:2 C6:2 D6:4 A5:4', 'G5:3 F5:3 D5:2 F5:4 A5:4', 'Bb5:4 D6:2 C6:2 D6:6 Bb5:2', 'A5:8 C6:4 A5:4',
+             'F5:3 G5:3 A5:2 Bb5:3 C6:3 D6:2', 'D6:4 C6:2 Bb5:2 A5:4 F5:4', 'G5:3 Bb5:3 A5:2 G5:3 F5:3 D5:2', 'D5:4 F5:4 A5:4 D6:4']
     },
-    // Vulcano: tamburi, marimba e coro
     vulcano: {
-      bpm: 124, stanza: 1.9, bat: 'isola',
-      canali: {
-        marimba:{ i: 'marimba', v: 0.105, p: 0.35, r: 0.3, arp: '0.24.20.4.24.6.4' },
-        basso:  { i: 'sub', v: 0.11, p: 0, r: 0.05, bas: '1--1--1-1--5--7-' },
-        coro:   { i: 'coro', v: 0.018, p: 0, r: 0.55, acc: 'x---------------' },
-        ottoni: { i: 'ottoni', v: 0.107, p: -0.12, r: 0.4, mel: 1, ott: -1 },
-        flauto: { i: 'flauto', v: 0.086, p: 0.15, r: 0.55, mel: 1, eco: 0.3 },
-        koto:   { i: 'koto', v: 0.252, p: -0.45, r: 0.35, arp: '....8.7.....6.4.' },
-        colpo:  { i: 'colpo', v: 0.264, p: 0, r: 0.4, bas: '1...............|................|................|............1...', su: 24 }
-      },
-      sez: {
-        A: { ch: ['Em', 'F', 'Em', 'Dm', 'Em', 'F', 'G', 'B7'],
-          mel: ['E5:6 F5:2 G5:4 E5:4', 'A5:4 G5:2 F5:2 C5:8', 'E5:4 G5:4 B5:6 A5:2', 'F5:4 A5:4 D5:8', 'B5:6 C6:2 B5:4 G5:4', 'A5:3 G5:3 F5:2 A5:4 C6:4', 'B5:4 G5:4 D5:4 G5:4', 'F#5:6 D#5:2 B4:8'] },
-        B: { ch: ['Am', 'Em', 'F', 'C', 'Am', 'Em', 'F', 'B7'],
-          mel: ['A5:8 C6:4 B5:4', 'G5:6 E5:2 B4:8', 'F5:4 A5:4 C6:4 A5:4', 'G5:8 E5:4 G5:4', 'A5:4 E6:6 D6:2 C6:4', 'B5:8 G5:4 E5:4', 'A5:4 F5:4 C6:4 A5:4', 'F#5:4 A5:4 B5:8'] }
-      },
-      giro: ['A marimba basso bat', 'A marimba basso coro ottoni bat', 'B marimba basso coro flauto koto bat', 'A marimba basso coro ottoni koto colpo bat', 'B marimba basso coro flauto ottoni bat'],
-      calma: ['A marimba coro', 'A marimba basso coro flauto', 'B marimba basso koto flauto bat', 'A coro koto']
+      bpm: 156, key: 4, scale: 'minor', drums: 'rock', gtr: '16ths', bass: 'octave', arp: true, harm: [2, 3, 6, 7],
+      chords: ['Em . . .', 'F . . .', 'Em . . .', 'F . G .', 'Em . . .', 'C . D .', 'Am . F .', 'B . . .'],
+      lead: ['E5:2 E5:2 G5:2 E5:2 B5:4 A5:2 G5:2', 'F5:4 A5:2 F5:2 G5:4 E5:4', 'E5:2 G5:2 B5:3 E6:3 D6:2 B5:4', 'F5:3 G5:3 A5:2 G5:4 D#5:4',
+             'E5:2 B4:2 E5:2 G5:2 B5:4 G5:2 E5:2', 'C6:3 B5:3 A5:2 G5:4 F#5:4', 'A5:4 C6:2 A5:2 F5:4 A5:4', 'B5:6 F#5:2 B5:8']
     },
-    // Città invasa: ritmo spezzato, bassi profondi, coro lontano
     invasa: {
-      bpm: 146, stanza: 1.6, bat: 'rotta',
-      canali: {
-        basso:  { i: 'sub', v: 0.09, p: 0, r: 0.04, bas: '1-----1---5-7---|1-----1-----8-5-' },
-        tappeto:{ i: 'tappeto', v: 0.025, p: 0, r: 0.5, acc: 'x---------------' },
-        coro:   { i: 'coro', v: 0.016, p: 0.1, r: 0.6, acc: 'x---------------' },
-        campana:{ i: 'campana', v: 0.055, p: 0.4, r: 0.45, arp: '8..6..4...7..6..' },
-        synth:  { i: 'synth', v: 0.089, p: 0, r: 0.35, mel: 1, eco: 0.35 },
-        piano:  { i: 'piano', v: 0.109, p: -0.2, r: 0.4, mel: 1, eco: 0.35 },
-        archi:  { i: 'archi', v: 0.064, p: -0.25, r: 0.45, due: 1 }
-      },
-      sez: {
-        A: { ch: ['Am9', 'FM7', 'Dm9', 'E7', 'Am9', 'FM7', 'BbM7', 'E7'],
-          mel: ['A4:4 C5:4 E5:6 D5:2', 'C5:4 E5:4 A5:8', 'F5:6 E5:2 D5:4 A4:4', 'G#4:4 B4:4 E5:8', 'A5:6 B5:2 C6:4 E5:4', 'A5:6 G5:2 E5:4 C5:4', 'D5:4 F5:4 A5:4 F5:4', 'E5:6 D5:2 B4:4 G#4:4'] },
-        B: { ch: ['Dm9', 'Am9', 'E7', 'Am9', 'Dm9', 'G7', 'CM7', 'E7'],
-          mel: ['F5:8 E5:4 D5:4', 'E5:8 C5:4 A4:4', 'B4:4 D5:4 G#5:4 E5:4', 'E5:12 r:4', 'A5:6 G5:2 F5:4 D5:4', 'B5:6 A5:2 G5:4 F5:4', 'E5:4 G5:4 B5:4 C6:4', 'B5:8 G#5:8'] }
-      },
-      giro: ['A tappeto campana basso', 'A tappeto campana basso piano bat', 'B tappeto coro basso synth bat', 'A tappeto campana basso synth archi bat', 'B coro campana basso piano archi bat'],
-      calma: ['A tappeto campana', 'A tappeto campana basso piano', 'B coro basso piano bat', 'A tappeto coro']
+      bpm: 150, key: 9, scale: 'minor', drums: 'dbass', gtr: '8ths', bass: 'octave', arp: true, harm: [2, 3, 5, 7],
+      chords: ['Am . . .', 'Bb . . .', 'Am . . .', 'Bb . E .', 'Am . C .', 'Dm . E .', 'F . G .', 'E . . .'],
+      lead: ['A4:2 E5:2 A5:3 G5:3 E5:2 C5:4', 'Bb5:4 A5:2 G5:2 A5:4 F5:4', 'A4:2 E5:2 A5:3 B5:3 C6:2 B5:4', 'Bb5:3 A5:3 G#5:2 E5:4 B4:4',
+             'A5:2 C6:2 B5:2 A5:2 G5:4 E5:4', 'D5:3 F5:3 A5:2 G#5:4 E5:4', 'F5:2 A5:2 C6:4 B5:2 G5:2 D5:4', 'E5:4 G#5:4 B5:4 E6:4']
     },
-    // Karaguashi: koto e tamburi, con gli archi che incalzano
     karaguashi: {
-      bpm: 132, stanza: 1.7, bat: 'tamburi',
-      canali: {
-        archetti:{ i: 'archi', v: 0.124, p: -0.3, r: 0.3, arp: '0.0.2.0.4.2.0.2.' , corto: 0.7 },
-        basso:  { i: 'slap', v: 0.074, p: 0, r: 0.05, bas: '1.1..1.18..1.57.' },
-        koto:   { i: 'koto', v: 0.788, p: 0.15, r: 0.35, mel: 1, eco: 0.25 },
-        flauto: { i: 'flauto', v: 0.091, p: 0, r: 0.5, mel: 1, eco: 0.2 },
-        archi:  { i: 'archi', v: 0.026, p: 0.2, r: 0.45, acc: 'x---------------' },
-        corni:  { i: 'ottoni', v: 0.049, p: -0.15, r: 0.4, due: 1 },
-        coro:   { i: 'coro', v: 0.017, p: 0, r: 0.55, acc: 'x-------x-------' }
-      },
-      sez: {
-        A: { ch: ['Gm9', 'EbM7', 'Cm9', 'Dsus4 D7', 'Gm9', 'EbM7', 'F', 'D7'],
-          mel: ['G5:4 A5:2 Bb5:2 D6:6 Bb5:2', 'G5:4 Bb5:4 D5:8', 'Eb5:4 G5:4 C6:4 Bb5:4', 'A5:4 G5:4 F#5:8', 'D6:4 Eb6:2 D6:2 Bb5:4 G5:4', 'Bb5:6 A5:2 G5:4 Eb5:4', 'F5:4 A5:4 C6:6 A5:2', 'D6:4 C6:4 A5:4 F#5:4'] },
-        B: { ch: ['EbM7', 'F', 'Gm7', 'Bb', 'Cm9', 'D7', 'Gm9', 'D7'],
-          mel: ['G5:6 F5:2 Eb5:4 Bb5:4', 'A5:8 F5:4 C6:4', 'Bb5:4 A5:4 G5:8', 'F5:4 Bb5:4 D6:8', 'Eb6:6 D6:2 C6:4 G5:4', 'A5:4 C6:4 F#5:8', 'G5:4 A5:4 Bb5:4 D6:4', 'C6:4 A5:4 F#5:4 D5:4'] }
-      },
-      giro: ['A archetti basso bat', 'A archetti basso koto archi bat', 'B archetti basso flauto coro corni bat', 'A archetti basso koto archi corni bat', 'B basso koto flauto archi coro bat'],
-      calma: ['A archetti archi', 'A archetti basso koto', 'B basso flauto archi bat', 'A archi koto']
+      bpm: 164, key: 7, scale: 'minor', drums: 'rock', gtr: '16ths', bass: 'octave', arp: true, harm: [1, 3, 5, 7],
+      chords: ['Gm . . .', 'Eb . F .', 'Gm . . .', 'Eb . D .', 'Cm . . .', 'Eb . F .', 'Gm . Eb .', 'D . . .'],
+      lead: ['G5:2 G5:2 Bb5:2 G5:2 D6:4 C6:2 Bb5:2', 'Eb5:3 G5:3 Bb5:2 A5:4 F5:4', 'G5:2 Bb5:2 D6:3 G6:3 F6:2 D6:4', 'Eb6:3 D6:3 C6:2 Bb5:4 F#5:4',
+             'C6:2 Bb5:2 G5:2 C6:2 Eb6:4 D6:4', 'Eb5:4 G5:2 Bb5:2 A5:4 C6:4', 'G5:2 Bb5:2 D6:4 Eb6:2 C6:2 Bb5:4', 'A5:4 D6:4 F#6:4 A6:4']
     },
-    // Boss: orchestra e chitarre
     boss: {
-      bpm: 156, stanza: 1.4, bat: 'duello',
-      canali: {
-        archetti:{ i: 'archi', v: 0.076, p: 0.3, r: 0.25, arp: '4.424.424.424.64', corto: 0.8 },
-        chitarra:{ i: 'chitarra', v: 0.073, p: -0.25, r: 0.1, pot: 'x-.xx-.xx-.xx-x-' },
-        basso:  { i: 'slap', v: 0.056, p: 0, r: 0.04, bas: '1.111.111.111.8.' },
-        ottoni: { i: 'ottoni', v: 0.109, p: 0, r: 0.35, mel: 1, ott: -1 },
-        corni:  { i: 'ottoni', v: 0.046, p: -0.3, r: 0.35, due: 1 },
-        coro:   { i: 'coro', v: 0.019, p: 0, r: 0.5, acc: 'x---------------' },
-        archi:  { i: 'archi', v: 0.098, p: 0.1, r: 0.4, mel: 1 },
-        colpo:  { i: 'colpo', v: 0.224, p: 0, r: 0.35, bas: '1...............|................', su: 24 }
-      },
-      sez: {
-        A: { ch: ['Dm', 'Bb', 'Gm', 'A7', 'Dm', 'Bb', 'C', 'A7'],
-          mel: ['D5:4 A5:6 G5:2 F5:4', 'D5:4 F5:4 Bb5:6 A5:2', 'G5:3 A5:3 Bb5:2 D6:4 Bb5:4', 'A5:6 G5:2 E5:4 C#5:4', 'D6:6 C6:2 A5:4 F5:4', 'Bb5:4 A5:4 F5:4 D5:4', 'E5:4 G5:4 C6:4 E6:4', 'C#6:8 A5:8'] },
-        B: { ch: ['Bb', 'C', 'Dm', 'F', 'Gm', 'Dm', 'Eb', 'A7'],
-          mel: ['D6:8 Bb5:8', 'C6:8 E6:4 C6:4', 'D6:6 C6:2 A5:8', 'A5:4 C6:4 F5:8', 'Bb5:8 D6:4 Bb5:4', 'A5:12 F5:4', 'G5:4 Bb5:4 Eb6:8', 'C#6:4 E6:4 A5:8'] }
-      },
-      giro: ['A archetti chitarra basso colpo bat', 'A archetti chitarra basso ottoni bat', 'B archetti basso coro archi corni bat', 'A archetti chitarra basso ottoni corni colpo bat', 'B chitarra basso coro archi bat'],
-      calma: ['A archetti basso', 'A archetti basso ottoni bat', 'B archetti basso coro archi bat', 'A archetti coro basso']
-    },
-    // Ultimo duello: tutto quanto
-    chefboss: {
-      bpm: 164, stanza: 1.6, bat: 'finale',
-      canali: {
-        chitarra:{ i: 'chitarra', v: 0.073, p: -0.25, r: 0.1, pot: 'x-x.x-x.x-x.x-xx' },
-        basso:  { i: 'slap', v: 0.053, p: 0, r: 0.04, bas: '1.111.111.111.58' },
-        archetti:{ i: 'archi', v: 0.071, p: 0.3, r: 0.3, arp: '0246420246424642', corto: 0.8 },
-        koto:   { i: 'koto', v: 0.692, p: 0.25, r: 0.3, mel: 1, eco: 0.2 },
-        synth:  { i: 'synth', v: 0.078, p: 0, r: 0.3, mel: 1, eco: 0.25 },
-        ottoni: { i: 'ottoni', v: 0.046, p: -0.15, r: 0.35, due: 1 },
-        coro:   { i: 'coro', v: 0.019, p: 0, r: 0.5, acc: 'x-------x-------' },
-        archi:  { i: 'archi', v: 0.097, p: 0.1, r: 0.4, mel: 1 },
-        campana:{ i: 'campana', v: 0.145, p: 0.35, r: 0.5, bas: '1...............|................', su: 24 }
-      },
-      sez: {
-        A: { ch: ['Em', 'C', 'Am', 'B7', 'Em', 'C', 'D', 'B7'],
-          mel: ['E5:2 G5:2 B5:4 A5:2 G5:2 F#5:4', 'G5:4 E5:4 C6:6 B5:2', 'A5:2 B5:2 C6:4 E6:4 C6:4', 'B5:6 A5:2 F#5:4 D#5:4', 'E6:4 D6:2 B5:2 G5:4 B5:4', 'C6:4 B5:4 G5:4 E5:4', 'F#5:4 A5:4 D6:4 F#6:4', 'D#6:8 B5:8'] },
-        B: { ch: ['C', 'D', 'Em', 'G', 'Am', 'Em', 'FM7', 'B7'],
-          mel: ['E6:8 C6:4 G5:4', 'F#5:4 A5:4 D6:8', 'B5:6 A5:2 G5:4 E5:4', 'D6:8 B5:8', 'C6:4 A5:4 E6:6 D6:2', 'B5:12 G5:4', 'A5:4 C6:4 E6:4 C6:4', 'B5:4 D#6:4 F#6:8'] }
-      },
-      giro: ['A chitarra basso archetti campana bat', 'A chitarra basso archetti koto bat', 'B basso coro archi ottoni archetti bat', 'A chitarra basso archetti synth ottoni campana bat', 'B chitarra basso coro archi bat'],
-      calma: ['A archetti basso campana', 'A archetti basso koto bat', 'B archetti basso coro archi bat', 'A archetti coro']
+      bpm: 168, key: 2, scale: 'minor', drums: 'dbass', gtr: '16ths', bass: 'drive8', arp: false, harm: [4, 5, 6],
+      chords: ['Dm . . .', 'Bb . C .', 'Dm . . .', 'Bb . A .', 'Gm . . .', 'Bb . C .', 'Dm . Bb .', 'A . . .'],
+      lead: ['D5:2 D5:2 F5:2 D5:2 A5:4 G#5:2 G5:2', 'F5:4 D5:2 F5:2 G5:4 E5:4', 'D6:2 C6:2 A5:2 F5:2 A5:4 G5:2 F5:2', 'F5:4 D5:2 F5:2 E5:4 C#5:4',
+             'G5:2 A5:2 Bb5:4 A5:2 G5:2 D5:4', 'F5:4 D5:2 F5:2 G5:4 C6:4', 'D6:4 C6:2 A5:2 Bb5:4 F5:4', 'E5:4 A5:4 C#6:4 E6:4']
     }
   },
   pronti: {}, cur: null, curName: null, step: 0, next: 0, bus: null, attesa: null,
-
-  // Una figura di 16 caratteri per battuta diventa una lista [carattere, durata] per sedicesimo
-  figura(p) {
-    return p.split('|').map(b => { const r = []; for (let i = 0; i < 16; i++) { const c = b[i] || '.'; if (c === '.' || c === '-') { r.push(null); continue; } let n = 1; while (b[i + n] === '-') n++; r.push([c, n]); } return r; });
+  compiled: {}, raccolta: null, voceNome: 'title',
+  compile(t) {
+    const steps = t.lead.length * 16, lead = new Array(steps).fill(null), chord = new Array(steps).fill(null), chordStart = new Array(steps).fill(false);
+    t.lead.forEach((bar, bi) => {
+      let pos = bi * 16;
+      for (const tok of bar.trim().split(/\s+/)) {
+        const parts = tok.split(':'), n = parts[0], len = parseInt(parts[1], 10) || 1;
+        if (n !== 'r' && n !== '~' && pos < steps) lead[pos] = { midi: noteMidi(n), len };
+        pos += len;
+      }
+    });
+    let cur = null;
+    t.chords.forEach((bar, bi) => {
+      bar.trim().split(/\s+/).slice(0, 4).forEach((c, beat) => {
+        const i0 = bi * 16 + beat * 4;
+        if (c !== '.') { cur = parseChord(c); chordStart[i0] = true; }
+        for (let k = 0; k < 4; k++) if (i0 + k < steps) chord[i0 + k] = cur;
+      });
+    });
+    return Object.assign({}, t, { steps, leadEv: lead, chord, chordStart, scaleArr: SCALES[t.scale] || SCALES.minor });
   },
   compila(nome, calma) {
     const k = nome + (calma ? '-c' : ''); if (this.pronti[k]) return this.pronti[k];
-    const t = this.brani[nome]; if (!t) return null;
-    const can = {};
-    for (const n in t.canali) { const c = t.canali[n], q = Object.assign({ nome: n }, c); for (const f of ['arp', 'acc', 'bas', 'pot']) if (c[f]) q[f] = this.figura(c[f]); can[n] = q; }
-    const sez = {};
-    for (const s in t.sez) {
-      const S = t.sez[s], n = S.ch.length * 16, ch = [], mel = new Array(n).fill(null);
-      S.ch.forEach(b => { const p = b.split(' '); for (let i = 0; i < 16; i++) ch.push(parseChord(p[Math.floor(i * p.length / 16)])); });
-      S.mel.forEach((b, bi) => { let p = bi * 16; for (const x of b.split(' ')) { const [a, l] = x.split(':'); if (a !== 'r') mel[p] = { midi: noteMidi(a), len: +l }; p += +l; } });
-      sez[s] = { ch, mel, steps: n };
-    }
-    const bat = {}; for (const p in BATTERIE[t.bat]) bat[p] = BATTERIE[t.bat][p].split('|');
-    const giro = (calma ? t.calma : t.giro).map(g => { const p = g.split(' '); return { s: sez[p[0]], suona: p.slice(1).map(x => can[x]).filter(Boolean), bat: p.indexOf('bat') > 0 }; });
-    return (this.pronti[k] = { nome, bpm: t.bpm * (calma ? 0.94 : 1) * MUSICA_TEMPO, stanza: t.stanza, swing: t.swing || 0, can, bat, giro, steps: giro.length * 128 });
+    const t = this.tracks[nome]; if (!t) return null;
+    const q = this.compile(t), boss = nome === 'boss' || nome === 'chefboss';
+    q.nome = nome; q.bpm = t.bpm * (calma ? 1 : 1); q.stanza = (VOCI[nome] || VOCI.city).stanza; q.calma = calma;
+    return (this.pronti[k] = q);
   },
   calm() { return MUSICA_CALMA(); },
   isBoss() { return this.curName === 'boss' || this.curName === 'chefboss'; },
@@ -910,19 +813,19 @@ const Music = {
     try { old.out.gain.setTargetAtTime(0, Sound.ctx.currentTime, 0.09); } catch (e) {}
     setTimeout(() => { try { old.fuori.disconnect(); } catch (e) {} }, 1200);
   },
-  // I campioni che servono al brano, da costruire uno alla volta per non fermare il gioco
+  // I campioni che servono al brano: si "suona a vuoto" la partitura, poi si costruiscono uno alla volta
   serve(tr) {
-    const ac = Sound.ctx, l = [], visti = {};
+    const l = [], visti = {};
     const metti = (k, fn) => { if (!visti[k]) { visti[k] = 1; l.push(fn); } };
-    metti('~', () => Campioni.stanza(ac, tr.stanza));
-    for (const p in tr.bat) metti('_' + p, () => Campioni.perc(ac, p));
-    metti('_c', () => Campioni.perc(ac, 'c')); metti('_v', () => Campioni.perc(ac, 'v')); metti('_w', () => Campioni.perc(ac, 'w')); metti('_s', () => Campioni.perc(ac, 's'));
-    for (const g of tr.giro) for (const c of g.suona) for (let i = 0; i < g.s.steps; i++) this.note(c, g.s, i, (m) => { const z = Campioni.zone(c.i); let b = z[0]; for (const q of z) if (Math.abs(q - m) < Math.abs(b - m)) b = q; metti(c.i + b, () => Campioni.nota(ac, c.i, b)); });
+    metti('~', () => Campioni.stanza(Sound.ctx, tr.stanza));
+    this.raccolta = metti; this.voceNome = tr.nome;
+    const giri = tr.calma ? Math.max(tr.steps * 2, 512) : tr.steps * 2;
+    try { for (let i = 0; i < giri; i++) this.playStep(tr, i, 0, 60 / tr.bpm / 4); } finally { this.raccolta = null; }
     return l;
   },
   ensureBus(tr) {
     if (this.bus) return this.bus;
-    const ac = Sound.ctx, out = ac.createGain(); out.gain.value = this.calm() ? 1.45 : 1.7;
+    const ac = Sound.ctx, out = ac.createGain(); out.gain.value = this.calm() ? 0.75 : 0.88;
     // ultimo argine: i picchi si arrotondano invece di gracchiare
     const argine = ac.createWaveShaper(), cv = new Float32Array(2049);
     for (let i = 0; i < 2049; i++) { const x = i / 1024 - 1, a = Math.abs(x) * 2; cv[i] = Math.sign(x) * (a < 0.6 ? a : 0.6 + 0.35 * Math.tanh((a - 0.6) / 0.35)); }
@@ -967,38 +870,75 @@ const Music = {
     s.buffer = a.buf; g.gain.value = VOL_PERC[p] * vel * (this.calm() ? 0.7 : 1);
     s.connect(g); g.connect(this.striscia('_' + p, PAN_PERC[p] || 0, p === 'k' || p === 'h' ? 0.03 : p === 's' || p === 'K' ? 0.2 : 0.14, 0)); s.start(t);
   },
-  // Le note di un canale a un certo sedicesimo: usata sia per suonare sia per sapere quali campioni servono
-  note(c, S, i, fn) {
-    const s = i % 16, bar = (i / 16) | 0, ch = S.ch[i];
-    let e;
-    if (c.arp && (e = c.arp[bar % c.arp.length][s])) { const v = ch.voc, k = parseInt(e[0], 10); fn(v[k % v.length] + 12 * Math.floor(k / v.length), e[1], s % 4 === 0 ? 1 : 0.8); }
-    if (c.acc && (e = c.acc[bar % c.acc.length][s])) for (const m of ch.voc) fn(m, e[1], 1);
-    if (c.pot && (e = c.pot[bar % c.pot.length][s])) fn(pcInRange(ch.root, 38), e[1], e[1] > 1 ? 1 : 0.75);
-    if (c.bas && (e = c.bas[bar % c.bas.length][s])) {
-      const b = pcInRange(ch.bass, 33), g = e[0], q = ch.tones[1] || 7, set = ch.tones[3] || 10;
-      const alt = ch.bass !== ch.root; // con il basso rivoltato si resta su nota e ottava
-      fn((g === '1' ? b : g === '8' ? b + 12 : alt ? b + 12 : g === '5' ? b + 7 : g === '3' ? b + (q === 5 ? 5 : q) : b + (set > 9 ? set : 10)) + (c.su || 0), e[1], s === 0 ? 1 : 0.85);
-    }
-    if ((c.mel || c.due) && S.mel[i]) {
-      const m = S.mel[i];
-      if (c.mel) fn(m.midi + 12 * (c.ott || 0), m.len, 1);
-      else { let x = m.midi - 3; const pcs = ch.tones.map(k => (ch.root + k) % 12); while (pcs.indexOf(((x % 12) + 12) % 12) < 0) x--; fn(x, m.len, 1); } // seconda voce: la nota dell'accordo subito sotto
-    }
+  // --- Voci: la partitura di sempre, suonata dagli strumenti campionati ----
+  nota(nome, i, midi, t, dur, vol, p, r, eco, extra) {
+    if (this.raccolta) { const z = Campioni.zone(i); let b = z[0]; for (const q of z) if (Math.abs(q - midi) < Math.abs(b - midi)) b = q; this.raccolta(i + b, () => Campioni.nota(Sound.ctx, i, b)); return; }
+    this.suona(Object.assign({ nome, i, p: p || 0, r: r || 0, eco: eco || 0 }, extra), midi, t, Math.max(0.04, dur), vol);
   },
+  voce() { return VOCI[this.voceNome] || VOCI.city; },
+  lead(midi, t, dur, vol) {
+    const V = this.voce(), seconda = vol < 0.09, [i, v, p, r, eco] = seconda ? V.due : V.lead;
+    this.nota(seconda ? 'seconda' : 'melodia', i, midi, t, dur, v * (seconda ? 1 : vol / 0.14), seconda ? -0.25 : p, seconda ? 0.4 : r, seconda ? 0.15 : eco);
+  },
+  arp(midi, t, dur, vol) { const [i, v] = this.voce().arp; this.nota('arpeggio', i, midi, t, dur, v * vol / 0.035, 0.4, 0.25, 0.1); },
+  bass(midi, t, dur, vol) { const [i, v] = this.voce().basso; this.nota('basso', i, midi, t, dur, v * vol / 0.19, 0, 0.05, 0, { bas: true }); },
+  guitar(midis, t, dur, vol, mute) { this.nota('chitarra', 'chitarra', midis[0], t, mute ? dur * 0.6 : dur, 0.066 * vol / 0.5, -0.3, 0.1, 0, { bas: true }); },
+  pad(midis, t, dur, vol) { midis.forEach(m => this.nota('tappeto', 'tappeto', m, t, dur, 0.028 * vol / 0.045, 0, 0.45, 0, { acc: true })); },
+  drum(kind, t, accent) {
+    const p = kind[0] === 't' ? (+kind.slice(4) >= 170 ? 'a' : +kind.slice(4) >= 140 ? 'b' : 'w') : kind;
+    if (this.raccolta) { this.raccolta('_' + p, () => Campioni.perc(Sound.ctx, p)); return; }
+    this.batti(p, t, accent ? 1 : 0.85);
+  },
+  // Terza diatonica sotto (seconda voce); note fuori scala: terza maggiore sotto
+  harmony(midi, tr) {
+    const pc = ((midi - tr.key) % 12 + 12) % 12, sc = tr.scaleArr, idx = sc.indexOf(pc);
+    if (idx < 0) return midi - 4;
+    const j = idx - 2, down = j < 0 ? sc[j + 7] - 12 : sc[j];
+    return midi - (pc - down);
+  },
+  suonaCalma(tr, i, s, t, sd) { // poche note morbide e tante pause
+    const ch = tr.chord[i], ev = tr.leadEv[i];
+    if (s === 0 || s === 8) this.bass(pcInRange(ch.root, 40), t, sd * 6, 0.13);
+    if (s === 0) { const gr = pcInRange(ch.root, 52); this.guitar([gr, gr + 7, gr + 12], t, sd * 14, 0.3, false); }
+    if (s % 8 === 4) this.drum('h', t);
+    if (ev) this.lead(ev.midi, t, Math.max(sd * 0.8, ev.len * sd - 0.012), 0.08);
+  },  // --- Sequencer ---
   playStep(tr, step, t, sd) {
-    const q = step % tr.steps, g = tr.giro[(q / 128) | 0], i = q % 128, s = i % 16, bar = (i / 16) | 0, S = g.s;
-    if (s % 2) t += sd * tr.swing * 2;
-    const poi = tr.giro[(((q / 128) | 0) + 1) % tr.giro.length];
-    if (g.bat) {
-      const stacco = bar === 7 && s >= 12 && !this.calm();
-      if (i === 0) this.batti('c', t, 0.9);
-      for (const p in tr.bat) { const f = tr.bat[p], c = f[bar % f.length][s]; if (c && c !== '.' && !(stacco && p !== 'k' && p !== 'K')) this.batti(p, t, c === 'X' ? 1 : c === 'x' ? 0.8 : 0.35); }
-      if (stacco) { this.batti(s % 2 ? 'w' : 's', t, 0.55 + (s - 12) * 0.14); }
+    const i = step % tr.steps, s = i % 16, bar = (i / 16) | 0, pass = Math.floor(step / tr.steps);
+    if (Opt.calm) { this.suonaCalma(tr, i, s, t, sd); return; }
+    const ch = tr.chord[i], dp = BATT[tr.drums] || BATT.rock;
+    const bigFill = bar % 8 === 7 && s >= 12, smallFill = bar % 4 === 3 && bar % 8 !== 7 && s >= 14;
+    if (s === 0 && bar % 8 === 0) this.drum('c', t);
+    const kk = dp.k[s]; if (kk !== '.') this.drum('k', t, kk === 'X');
+    if (bigFill) this.drum(s === 12 ? 's' : s === 13 ? 'tom:220' : s === 14 ? 'tom:160' : 'tom:110', t, true);
+    else if (smallFill) this.drum('s', t, s === 15);
+    else {
+      const sn = dp.s[s]; if (sn !== '.') this.drum('s', t, sn === 'X');
+      const hh = dp.h[s]; if (hh !== '.') this.drum(s === 14 && bar % 2 === 1 ? 'o' : 'h', t);
     }
-    if (poi.bat && !g.bat && i === 128 - Math.min(64, Math.round(1.4 / sd))) this.batti('v', t, 0.8); // il piatto al contrario annuncia la ripresa
-    for (const c of g.suona) this.note(c, S, i, (m, len, v) => this.suona(c, m, t, Math.max(0.04, len * sd * (c.corto || 0.96)), c.v * v * (0.94 + 0.06 * ((i * 7) % 5) / 4)));
-  },
-  // Le note si prenotano in anticipo sull'orologio dell'audio: un frame lento non si sente.
+    const root = pcInRange(ch.root, 40);
+    switch (tr.bass) {
+      case 'octave': if (s % 2 === 0) this.bass(s % 4 === 0 ? root : root + 12, t, sd * 1.7, 0.19); break;
+      case 'roots':  if (s % 4 === 0) this.bass(root, t, sd * 3.6, 0.19); else if (s % 4 === 3 && s % 8 === 7) this.bass(root + 7, t, sd * 0.9, 0.13); break;
+      default:       if (s % 2 === 0) this.bass(root, t, sd * 1.6, 0.18);
+    }
+    const gr = pcInRange(ch.root, 52), pc = [gr, gr + 7, gr + 12], change = tr.chordStart[i];
+    switch (tr.gtr) {
+      case 'quarters': if (s % 4 === 0) this.guitar(pc, t, sd * 3.8, 0.5, false); break;
+      case '16ths':    if (change) this.guitar(pc, t, sd * 1.9, 0.55, false); else this.guitar(pc, t, sd * 0.8, 0.38, true); break;
+      default:         if (change) this.guitar(pc, t, sd * 1.9, 0.55, false); else if (s % 2 === 0) this.guitar(pc, t, sd * 0.9, 0.45, true);
+    }
+    if (tr.arp) {
+      const tones = ch.tones.length >= 3 ? [ch.tones[0], ch.tones[1], ch.tones[2], 12] : [0, 7, 12, 19];
+      this.arp(pcInRange(ch.root, 64) + 12 + tones[s % 4], t, sd * 0.8, 0.035);
+    }
+    const ev = tr.leadEv[i];
+    if (ev) {
+      const dur = Math.max(sd * 0.8, ev.len * sd - 0.012);
+      this.lead(ev.midi, t, dur, 0.14);
+      if (tr.harm && (pass % 2 === 1 || tr.harm.indexOf(bar) >= 0)) this.lead(this.harmony(ev.midi, tr), t, dur, 0.08);
+    }
+  },  // Le note si prenotano in anticipo sull'orologio dell'audio: un frame lento non si sente.
   // Se si resta comunque indietro, i sedicesimi persi si saltano restando a tempo.
   anticipo: 0.6,
   update(extra) {
@@ -1018,7 +958,7 @@ const Music = {
     else if (this.next < now + 0.03) { const k = Math.ceil((now + 0.05 - this.next) / sd); this.next += k * sd; this.step += k; }
     let guard = 0;
     while (this.next < fine && guard++ < 64) {
-      if (!muta) { try { this.ensureBus(tr); this.playStep(tr, this.step, this.next, sd); } catch (e) { /* un errore audio non ferma mai il gioco */ } }
+      if (!muta) { try { this.ensureBus(tr); this.voceNome = tr.nome; this.playStep(tr, this.step, this.next, sd); } catch (e) { /* un errore audio non ferma mai il gioco */ } }
       this.next += sd; this.step++;
     }
   }
