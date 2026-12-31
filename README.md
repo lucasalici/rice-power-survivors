@@ -10,7 +10,7 @@ Storia e personaggi nati con mio figlio, partendo da un'idea sviluppata su PICO-
 
 **[Gioca a Rice Power Survivors](https://lucasalici.github.io/rice-power-survivors/)**
 
-Versione 0.92
+Versione 0.93
 
 ## Cosa c'è dentro
 
