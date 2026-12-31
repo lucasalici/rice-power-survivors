@@ -25,12 +25,12 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="La schermata iniziale di Rice Power Survivors: il sushi armato davanti al ristorante Karaguashi, circondato dai nemici">
+<meta property="og:image:alt" content="La schermata iniziale di Rice Power Survivors: il sushi armato accerchiato dai nemici su raggi rossi">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Rice Power Survivors - L'assalto al Riso Supremo">
 <meta name="twitter:description" content="Sopravvivi alle ondate di nemici nell'universo di Rice Power: cinque ambientazioni, cinque personaggi, dieci armi. Si gioca nel browser.">
 <meta name="twitter:image" content="https://lucasalici.github.io/rice-power-survivors/anteprima.png">
-<meta name="twitter:image:alt" content="La schermata iniziale di Rice Power Survivors: il sushi armato davanti al ristorante Karaguashi, circondato dai nemici">
+<meta name="twitter:image:alt" content="La schermata iniziale di Rice Power Survivors: il sushi armato accerchiato dai nemici su raggi rossi">
 <style>
   /* ---------------------------------------------------------------
      RICE POWER SURVIVORS - stile della pagina
@@ -130,7 +130,7 @@
 // ---------------------------------------------------------------------------
 // 1. CONFIG
 // ---------------------------------------------------------------------------
-const VW = 384, VH = 216, VERSION = '0.90';
+const VW = 384, VH = 216, VERSION = '0.91';
 const CFG = {
   stageDuration: 900,            // secondi (15 minuti): configurabile
   maxEnemies: 400, maxProj: 640, maxGems: 420, maxParticles: 420, maxFx: 140, maxNums: 36, maxPickups: 28,
@@ -7240,29 +7240,51 @@ const HORDE = [['cittadino', 30, 190], ['gatto', 62, 204], ['cameriere', 92, 188
 function screenTitle(c) {
   ensureSprites('city');
   Music.play('title');
-  const t = G.t;
-  const Z = NUOVO.attivo ? 1.5 : 1;
-  if (NUOVO.attivo) NUOVO.fondo(c, 'titolo'); else { nightSky(c, t); skyUfo(c, t, 76); c.drawImage(skyline(), 0, 0); kgHouse(c, t, 0); }
-  for (let i = 0; i < HORDE.length; i++) {
-    const h = HORDE[i], set = SPR[EDEF[h[0]].spr], left = h[1] < VW / 2;
-    const s = Array.isArray(set) ? set[0] : set, x = h[1] + Math.round(Math.sin(t * 1.4 + i) * 4) * (left ? 1 : -1), y = h[2] - (NUOVO.attivo ? 8 : 0);
-    c.globalAlpha = 0.3; blob(c, x, y, 7, 2, '#000000'); c.globalAlpha = 1;
-    c.save(); c.translate(x, y); c.scale(Z, Z); drawSet(c, s, left ? 0 : 1, Math.floor(t * 8 + i) % s.fr[0].length, 0, 0, false); c.restore();
+  const t = G.t, Z = NUOVO.attivo ? 1 : 0.8, cx = VW / 2, cy = 132;
+  // raggi rossi, come nell'icona: niente ristorante, qui si parla di assedio
+  c.fillStyle = '#5c0f22'; c.fillRect(0, 0, VW, VH);
+  c.fillStyle = '#86182a';
+  for (let i = 0; i < 14; i++) {
+    const a = i * Math.PI / 7 + t * 0.12;
+    c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(a) * 420, cy + Math.sin(a) * 420);
+    c.lineTo(cx + Math.cos(a + 0.22) * 420, cy + Math.sin(a + 0.22) * 420); c.fill();
   }
-  const hop = Math.abs(Math.sin(t * 5)) * 6;
-  c.globalAlpha = 0.3; blob(c, VW / 2, VH - 24, 16 - hop / 2, 4, '#000000'); c.globalAlpha = 1;
-  c.save(); c.translate(VW / 2, VH - 25 - Math.round(hop)); { const z = NUOVO.attivo ? 1.5 : 2.5; c.scale(z, z); }
-  drawGiri(c, 0, 0, { fx: Math.sin(t) > 0 ? 0.9 : -0.9, fy: 0.2, anim: t, moving: true, noShadow: true, hasGun: true, recoil: 0 });
+  // l'orda: due anelli di nemici che stringono Giri da ogni lato
+  const tipi = ['cittadino', 'gatto', 'cameriere', 'piccione', 'cliente'], orda = [];
+  [[16, 118, 50, 0], [24, 180, 72, 0.13]].forEach(([n, rx, ry, sf], r) => {
+    for (let i = 0; i < n; i++) {
+      const a = i * 2 * Math.PI / n + sf, k = 1 - 0.07 * ((t * 0.5 + i * 0.37 + r * 0.5) % 1);
+      orda.push({ n: tipi[(i + r * 2) % 5], x: cx + Math.cos(a) * rx * k, y: cy + 8 + Math.sin(a) * ry * k, i: i + r * 16 });
+    }
+  });
+  orda.sort((a, b) => a.y - b.y);
+  const nemico = h => {
+    const set = SPR[EDEF[h.n].spr], sp = Array.isArray(set) ? set[0] : set, x = Math.round(h.x), y = Math.round(h.y);
+    c.globalAlpha = 0.3; blob(c, x, y, 7, 2, '#000000'); c.globalAlpha = 1;
+    c.save(); c.translate(x, y); c.scale(Z, Z); drawSet(c, sp, x < cx ? 0 : 1, Math.floor(t * 8 + h.i) % sp.fr[0].length, 0, 0, false); c.restore();
+  };
+  for (const h of orda) if (h.y <= cy + 8) nemico(h);
+  // chicchi sparati in tutte le direzioni
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5 + 0.3, d = 20 + ((t * 90 + i * 23) % 70);
+    const x = Math.round(cx + Math.cos(a) * d * 1.5), y = Math.round(cy - 6 + Math.sin(a) * d * 0.65);
+    c.fillStyle = '#1d0f1c'; c.fillRect(x - 2, y - 2, 6, 5); c.fillStyle = '#ffffff'; c.fillRect(x - 1, y - 1, 4, 3);
+  }
+  c.globalAlpha = 0.35; blob(c, cx, cy + 14, 24, 5, '#000000'); c.globalAlpha = 1;
+  c.save(); c.translate(cx, cy + 13); { const z = NUOVO.attivo ? 2 : 3; c.scale(z, z); }
+  drawGiri(c, 0, 0, { fx: Math.sin(t) > 0 ? 0.9 : -0.9, fy: 0.2, anim: t, moving: true, noShadow: true, hasGun: true, recoil: Math.sin(t * 18) > 0 ? 0.1 : 0 });
   c.restore();
+  for (const h of orda) if (h.y > cy + 8) nemico(h);
+  // titolo: SURVIVORS grande, il nome della saga piccolo sopra
   const dy = Math.round(Math.sin(t * 2) * 1.5);
-  drawLogo(c, 'RICE POWER', VW / 2, 6 + dy, t, 0);
-  drawLogo(c, 'SURVIVORS', VW / 2, 35 + dy, t, 480);
-  c.fillStyle = 'rgba(10,8,24,0.66)'; c.fillRect(70, 67, VW - 140, 28);
-  drawTextShadow(c, "L'ASSALTO AL RISO SUPREMO", VW / 2, 70, '#ffd84a', '#3a1420', 1, 'center');
-  if (Math.floor(t * 2) % 2 === 0) drawTextShadow(c, (Touch.enabled ? 'TOCCA LO SCHERMO' : 'PREMI INVIO O CLICCA') + ' PER INIZIARE', VW / 2, 84, '#ffffff', '#000000', 1, 'center');
-  if (NUOVO.attivo) { c.fillStyle = 'rgba(10,8,24,0.82)'; c.fillRect(0, VH - 13, VW, 13); }
-  drawText(c, 'UN GIOCO DELLA SAGA DI RICE POWER', 4, VH - 10, '#8a8ab0', 1);
-  drawText(c, 'V' + VERSION, VW - 4, VH - 10, '#66668a', 1, 'right');
+  c.fillStyle = 'rgba(20,6,14,0.78)'; c.fillRect(0, 0, VW, 66);
+  c.save(); c.translate(cx, 3); c.scale(0.55, 0.55); drawLogo(c, 'RICE POWER', 0, 0, t, 0); c.restore();
+  c.save(); c.translate(cx, 20 + dy); c.scale(1.25, 1.25); drawLogo(c, 'SURVIVORS', 0, 0, t, 480); c.restore();
+  drawTextShadow(c, "RESISTI ALL'ORDA - 5 STAGE A ONDATE", cx, 55, '#ffd84a', '#3a1420', 1, 'center');
+  c.fillStyle = 'rgba(20,6,14,0.85)'; c.fillRect(0, VH - 24, VW, 24);
+  if (Math.floor(t * 2) % 2 === 0) drawTextShadow(c, (Touch.enabled ? 'TOCCA LO SCHERMO' : 'PREMI INVIO O CLICCA') + ' PER INIZIARE', cx, VH - 21, '#ffffff', '#000000', 1, 'center');
+  drawText(c, 'UN GIOCO DELLA SAGA DI RICE POWER', 4, VH - 9, '#b89aa8', 1);
+  drawText(c, 'V' + VERSION, VW - 4, VH - 9, '#b89aa8', 1, 'right');
   if (Input.pressed.confirm || Pointer.tapped) { Sound.sfx('confirm'); setState('MENU'); }
 }
 

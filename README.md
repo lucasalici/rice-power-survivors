@@ -1,4 +1,4 @@
-[![La schermata iniziale di Rice Power Survivors: il sushi armato davanti al ristorante Karaguashi](anteprima.png)](https://lucasalici.github.io/rice-power-survivors/)
+[![La schermata iniziale di Rice Power Survivors: il sushi armato accerchiato dai nemici su raggi rossi](anteprima.png)](https://lucasalici.github.io/rice-power-survivors/)
 
 # Rice Power Survivors
 
@@ -10,7 +10,7 @@ Storia e personaggi nati con mio figlio, partendo da un'idea sviluppata su PICO-
 
 **[Gioca a Rice Power Survivors](https://lucasalici.github.io/rice-power-survivors/)**
 
-Versione 0.90
+Versione 0.91
 
 ## Cosa c'è dentro
 
